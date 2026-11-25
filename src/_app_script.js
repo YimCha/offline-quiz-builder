@@ -100,15 +100,24 @@ let prefs = (()=>{
   try{
     const p = JSON.parse(localStorage.getItem(PREFS_KEY));
     if(p && typeof p==='object')
-      return { autoNextExam: p.autoNextExam!==false, autoNextPractice: p.autoNextPractice===true };
+      return { autoNextExam: p.autoNextExam!==false, autoNextPractice: p.autoNextPractice===true, peekPractice: p.peekPractice===true };
   }catch(e){}
-  return { autoNextExam:true, autoNextPractice:false };   // 考试默认开、刷题默认关（刷题要看解析）
+  return { autoNextExam:true, autoNextPractice:false, peekPractice:false };   // 考试默认开、刷题默认关（刷题要看解析）
 })();
 function savePrefs(){ try{ localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); }catch(e){} }
 function toggleAutoNext(kind){
   prefs[kind] = !prefs[kind]; savePrefs();
   const el = document.getElementById(kind==='autoNextExam'?'anExam':'anPractice');
   if(el) el.checked = prefs[kind];
+}
+function togglePeekMode(){
+  prefs.peekPractice = !prefs.peekPractice; savePrefs();
+  const el = document.getElementById('bkPractice');
+  if(el) el.checked = prefs.peekPractice;
+  if(practice && !practice.done){
+    if(prefs.peekPractice) practice.peeked = true;
+    drawPractice();
+  }
 }
 
 /* ---- 写回本文件（File System Access API，Chromium 专属） ---- */
@@ -947,6 +956,7 @@ function vPractice(){
     <button class="btn ghost" onclick="exitPractice()">← 返回</button>
     <div class="et-info">
       <label class="an-sw" title="答对后自动跳到下一题；答错仍停留看解析"><input type="checkbox" id="anPractice" ${prefs.autoNextPractice?'checked':''} onchange="toggleAutoNext('autoNextPractice')">自动下一题</label>
+      <label class="an-sw" title="直接显示答案，不作答、不统计"><input type="checkbox" id="bkPractice" ${prefs.peekPractice?'checked':''} onchange="togglePeekMode()">背题模式</label>
       <span class="kbd-hint">A–H 作答 · ←→ 翻题 · Enter 确认</span>
       <span class="exam-pos">第 <b class="num">1</b> / ${practice.list.length} 题</span>
       <span class="exam-done">已答 <b class="num">0</b> · 未答 <b class="num">${practice.list.length}</b></span>

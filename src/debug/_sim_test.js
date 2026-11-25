@@ -49,7 +49,7 @@ global.cancelAnimationFrame = () => {};
 
 // 预置偏好为关，避免自动跳题定时器干扰既有断言；自动跳在专节里显式开启再测
 localStorage.setItem('exam_tool_prefs_v1', JSON.stringify({autoNextExam:false, autoNextPractice:false}));
-eval(script + '\n;globalThis.__h={bank:()=>BANK, exam:()=>exam, st:()=>st, view:()=>view, setExam:v=>{exam=v;}, pw:()=>pw, resetPw:()=>{pw={};}, practice:()=>practice, setPractice:v=>{practice=v;}, fileId:()=>FILE_ID, setPending:v=>{recPending=v;}, getPending:()=>recPending, recHandle:()=>recHandle, setHandle:v=>{recHandle=v;}, snap:()=>recSnap, themePref:()=>themePref(), setTheme:v=>setTheme(v), prefs:()=>prefs, toggleAutoNext:k=>toggleAutoNext(k), key:(k,tg)=>document._handlers.keydown({key:k,target:tg||{},preventDefault(){}}), setConfirm:v=>{confirmResult=v;}};');
+eval(script + '\n;globalThis.__h={bank:()=>BANK, exam:()=>exam, st:()=>st, view:()=>view, setExam:v=>{exam=v;}, pw:()=>pw, resetPw:()=>{pw={};}, practice:()=>practice, setPractice:v=>{practice=v;}, fileId:()=>FILE_ID, setPending:v=>{recPending=v;}, getPending:()=>recPending, recHandle:()=>recHandle, setHandle:v=>{recHandle=v;}, snap:()=>recSnap, themePref:()=>themePref(), setTheme:v=>setTheme(v), prefs:()=>prefs, toggleAutoNext:k=>toggleAutoNext(k), togglePeekMode:()=>togglePeekMode(), key:(k,tg)=>document._handlers.keydown({key:k,target:tg||{},preventDefault(){}}), setConfirm:v=>{confirmResult=v;}};');
 
 let fails = 0;
 const ok = (cond,msg)=>{ console.log(`  [${cond?'PASS':'FAIL'}] ${msg}`); if(!cond) fails++; };
@@ -508,6 +508,21 @@ lockPractice(pq0, [BANK.q[pq0].a]);
 await new Promise(r=>setTimeout(r,1000));
 ok(__h.practice().cur===1, '偏好开时答对自动跳下一题');
 __h.toggleAutoNext('autoNextPractice');
+__h.setPractice(null); go('home');
+
+// 24) 背题模式：偏好默认、开关渲染与持久化
+ok(script.includes('peekPractice:false'), '背题偏好默认 false 写在代码里');
+ok(__h.prefs().peekPractice===false, '背题偏好默认关');
+__h.setPractice({list:[0],cur:0,st:{},done:false,src:'normal'}); go('practice');
+const pkRun = vPractice();
+ok(pkRun.includes('bkPractice') && pkRun.includes('背题模式'), '刷题页含背题模式开关');
+ok(typeof togglePeekMode==='function', 'togglePeekMode 函数存在');
+if(typeof togglePeekMode==='function'){
+  __h.togglePeekMode();
+  ok(__h.prefs().peekPractice===true && JSON.parse(localStorage.getItem('exam_tool_prefs_v1')).peekPractice===true, '背题开关切换并持久化到 localStorage');
+  __h.togglePeekMode();
+  ok(__h.prefs().peekPractice===false, '背题开关可切回关闭');
+}
 __h.setPractice(null); go('home');
 
 console.log(fails? `\n存在 ${fails} 个 FAIL`:'\n全部 PASS');
