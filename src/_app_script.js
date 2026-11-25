@@ -1038,9 +1038,9 @@ function finishPractice(){
 function drawPractice(){
   if(!practice || practice.done) return;
   const i = practice.cur, qi = practice.list[i], q = qAt(qi);
-  const stt = practice.st[qi] || null;
+  const stt = prefs.peekPractice ? null : (practice.st[qi] || null);
   document.getElementById('practiceBox').innerHTML = qCard(qi,{n:i+1,total:practice.list.length,
-    instant:true, st:stt, chapName:BANK.chapters[q.ch]});
+    instant:true, peek:prefs.peekPractice, st:stt, chapName:BANK.chapters[q.ch]});
   document.getElementById('practiceNav').innerHTML = practice.list.map((_,j)=>pNavBtn(j)).join('');
   updatePracticeHead();
   syncQnav(practice.cur<=0, practice.cur>=practice.list.length-1);
@@ -1064,17 +1064,20 @@ function updatePracticeHead(){
   if(pos && practice) pos.innerHTML = `第 <b class="num">${practice.cur+1}</b> / ${practice.list.length} 题`;
 }
 function practicePick(qi, el){
+  if(prefs.peekPractice) return;
   const q = qAt(qi);
   if(q.t===1){ el.classList.toggle('sel'); return; }   // 多选：勾选后点「确认答案」再判分
   lockPractice(qi, [el.dataset.key]);
 }
 function practiceConfirm(qi){
+  if(prefs.peekPractice) return;
   const card = document.querySelector(`.q-card[data-qi="${qi}"]`);
   const ua = card ? [...card.querySelectorAll('.opt.sel')].map(o=>o.dataset.key) : [];
   if(!ua.length) return;
   lockPractice(qi, ua);
 }
 function lockPractice(qi, ua){
+  if(prefs.peekPractice) return;
   if(practice.st[qi]) return;
   const ok = judgeOK(qAt(qi), ua);
   practice.st[qi] = {ua, ok};
@@ -1232,7 +1235,9 @@ function qCard(qi, o){
   const letters=['A','B','C','D','E','F','G','H'];
   const right=[...q.a];
   const LK = o.st || null;                     // 刷题锁定记录 {ua, ok}，null 表示未作答
+  const peek = !!o.peek;                       // 背题模式：只看答案，不作答、不统计
   const optCls = v => {
+    if(peek) return right.includes(v)?'right':'';
     if(!LK) return (o.sel||[]).includes(v)?'sel':'';
     const c = [];
     if(right.includes(v)) c.push('right');
@@ -1240,7 +1245,7 @@ function qCard(qi, o){
     if(!c.length) c.push('lock');
     return c.join(' ');
   };
-  const tick = v => (LK && !LK.ok && LK.ua.includes(v)) ? '✕' : '✓';
+  const tick = v => peek ? (right.includes(v)?'✓':'') : ((LK && !LK.ok && LK.ua.includes(v)) ? '✕' : '✓');
   let opts;
   if(q.t===2){
     opts=['对','错'].map(v=>`
@@ -1266,6 +1271,16 @@ function qCard(qi, o){
       <button class="btn ${isLast?'primary':'ghost'}" onclick="submitExam()">交卷</button>
       ${isLast?'':`<button class="btn primary" onclick="nextExam()">下一题</button>`}
     </div>`;
+  } else if(o.instant && o.peek){
+    foot = `
+    <div class="q-foot">
+      <button class="btn ghost" onclick="prevPractice()">上一题</button>
+      <span class="p-judge ok">背题模式 · 答案已显示</span>
+      <span class="q-foot-spacer"></span>
+      <button class="btn primary" onclick="finishPractice()">完成练习</button>
+      ${practice && practice.cur<practice.list.length-1?`<button class="btn ghost" onclick="nextPractice()">下一题</button>`:''}
+    </div>
+    <div class="rv-answer" style="margin-top:14px">正确答案：<b class="okc">${q.t===2?(q.a==='对'?'对':'错'):right.join('')}</b></div>`;
   } else if(o.instant){
     const answered = !!LK;
     const isMul = q.t===1 && !answered;
@@ -2426,9 +2441,13 @@ document.addEventListener('keydown', e=>{
     if(inExam){
       if(exam.cur>=exam.paper.length-1) submitExam(); else nextExam();
     } else {
-      const qi = practice.list[practice.cur], q = qAt(qi);
-      if(!practice.st[qi]){ if(q.t===1) practiceConfirm(qi); }
-      else if(practice.cur<practice.list.length-1) nextPractice();
+      if(prefs.peekPractice){
+        if(practice.cur<practice.list.length-1) nextPractice();
+      } else {
+        const qi = practice.list[practice.cur], q = qAt(qi);
+        if(!practice.st[qi]){ if(q.t===1) practiceConfirm(qi); }
+        else if(practice.cur<practice.list.length-1) nextPractice();
+      }
     }
     return;
   }

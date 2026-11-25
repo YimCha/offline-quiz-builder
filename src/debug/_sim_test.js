@@ -525,6 +525,32 @@ if(typeof togglePeekMode==='function'){
 }
 __h.setPractice(null); go('home');
 
+// 25) 背题模式：直接出答案、作答隔离、Enter 翻题
+const sq = pList.find(qi=>BANK.q[qi].t===0);
+const mq = BANK.q.findIndex(q=>q.t===1);
+const peekCard = qCard(sq,{instant:true,peek:true,st:null});
+ok(peekCard.includes('opt right') && peekCard.includes('正确答案'), '背题卡片高亮正确项并显示正确答案');
+ok(!peekCard.includes('回答正确') && !peekCard.includes('你的答案') && !peekCard.includes('解析：'), '背题卡片不显示作答反馈与解析');
+const peekMulti = qCard(mq,{instant:true,peek:true,st:null});
+ok(!peekMulti.includes('确认答案') && peekMulti.includes('正确答案'), '背题多选不显示确认答案按钮');
+__h.setPractice({list:[sq],cur:0,st:{},done:false,src:'normal'}); go('practice');
+lockPractice(sq,[BANK.q[sq].a]);
+ok(document.getElementById('practiceBox').innerHTML.includes('回答正确'), '普通模式显示作答反馈');
+__h.togglePeekMode();
+ok(!document.getElementById('practiceBox').innerHTML.includes('回答正确'), '切到背题隐藏旧作答反馈');
+__h.togglePeekMode();
+ok(document.getElementById('practiceBox').innerHTML.includes('回答正确'), '切回普通模式恢复作答反馈');
+__h.setPractice({list:[sq],cur:0,st:{},done:false,src:'normal'}); go('practice');
+if(!__h.prefs().peekPractice) __h.togglePeekMode();
+const pkOpt = fakeEl(); pkOpt.dataset.qi=String(sq); pkOpt.dataset.key='A';
+onOptClick(pkOpt);
+ok(__h.practice().st[sq]===undefined, '背题模式下点选项不写入作答记录');
+__h.setPractice({list:pList,cur:0,st:{},done:false,src:'normal'}); go('practice');
+__h.key('Enter'); ok(__h.practice().cur===1, '背题模式 Enter 翻到下一题');
+__h.practice().cur = pList.length-1;
+__h.key('Enter'); ok(__h.practice().cur===pList.length-1, '背题模式末题 Enter 不越界');
+__h.setPractice(null); go('home');
+
 console.log(fails? `\n存在 ${fails} 个 FAIL`:'\n全部 PASS');
 process.exit(fails?1:0);
 })();
