@@ -1008,10 +1008,12 @@ function vPracticeSetup(){
 function vPracticeResult(){
   const p = practice, wrong = p.total - p.ok;
   const remain = p.src!=='normal' ? wrongAct(st.pos) : null;
+  const peekOnly = p.peeked && Object.keys(p.st).length===0;
   return `
   <div class="card result-hero" style="max-width:640px;margin:0 auto">
-    <div class="score">${p.ok}<small> / ${p.total} 题</small></div>
-    <div class="verdict">答对 ${p.ok} 题 · 答错 ${wrong} 题${remain!=null?` · 错题本剩余 <b class="num">${remain}</b> 题`:''}</div>
+    ${peekOnly?`<div class="score" style="font-size:34px">背题完成</div>
+    <div class="verdict">已背 ${p.total} 题 · 不计分</div>`:`<div class="score">${p.ok}<small> / ${p.total} 题</small></div>
+    <div class="verdict">答对 ${p.ok} 题 · 答错 ${wrong} 题${remain!=null?` · 错题本剩余 <b class="num">${remain}</b> 题`:''}</div>`}
     <div class="es-actions" style="margin-top:16px">
       <button class="btn primary" onclick="finishPracticeAgain()">再来一组</button>
       <button class="btn ghost" onclick="practiceBack()">返回选择</button>

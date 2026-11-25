@@ -551,6 +551,21 @@ __h.practice().cur = pList.length-1;
 __h.key('Enter'); ok(__h.practice().cur===pList.length-1, '背题模式末题 Enter 不越界');
 __h.setPractice(null); go('home');
 
+// 26) 背题结果页：全程背题不计分、混合场景照常计分
+__h.setPractice({list:[sq],cur:0,st:{},done:false,src:'normal',peeked:true});
+finishPractice();
+const pkResult = vPracticeResult();
+ok(pkResult.includes('已背 1 题') && pkResult.includes('不计分') && !pkResult.includes('答对 0 题'), '全程背题结果页不计分');
+const sq2 = pList.find(qi=>qi!==sq && BANK.q[qi].t===0) || pList.find(qi=>qi!==sq);
+__h.setPractice({list:[sq,sq2],cur:0,st:{[sq]:{ua:[BANK.q[sq].a],ok:true}},done:false,src:'normal',peeked:true});
+finishPractice();
+const mixResult = vPracticeResult();
+ok(mixResult.includes('答对 1 题') && !mixResult.includes('不计分'), '混合场景显示真实答题分数');
+__h.setPractice({list:[sq],cur:0,st:{},done:false,src:'normal'});
+finishPractice();
+ok(vPracticeResult().includes('答对 0 题'), '普通模式结果页口径不变');
+__h.setPractice(null); go('home');
+
 console.log(fails? `\n存在 ${fails} 个 FAIL`:'\n全部 PASS');
 process.exit(fails?1:0);
 })();
