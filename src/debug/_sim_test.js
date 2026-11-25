@@ -566,6 +566,17 @@ finishPractice();
 ok(vPracticeResult().includes('答对 0 题'), '普通模式结果页口径不变');
 __h.setPractice(null); go('home');
 
+// 27) 持久化背题偏好：新开会话也走背题渲染，结果页不计分
+if(!__h.prefs().peekPractice) __h.togglePeekMode();
+ok(__h.prefs().peekPractice===true, '背题偏好已开启（模拟刷新后仍勾选）');
+startPractice();
+ok(__h.practice().peeked===true, '新会话首次渲染即置位本轮背题标记');
+finishPractice();
+const persistedResult = vPracticeResult();
+ok(persistedResult.includes('不计分') && !persistedResult.includes('答错'), '持久化偏好下新开会话结果页不计分');
+__h.togglePeekMode();
+__h.setPractice(null); go('home');
+
 console.log(fails? `\n存在 ${fails} 个 FAIL`:'\n全部 PASS');
 process.exit(fails?1:0);
 })();

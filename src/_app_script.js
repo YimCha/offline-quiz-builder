@@ -945,7 +945,7 @@ function buildPracticeList(){
 function startPractice(){
   const list = buildPracticeList();
   if(!list.length){ alert('当前筛选没有可练题目，请调整范围或题型'); return; }
-  practice = {list, cur:0, st:{}, done:false, src:'normal'};
+  practice = {list, cur:0, st:{}, done:false, src:'normal', peeked:false};
   go('practice');
 }
 function vPractice(){
@@ -1039,6 +1039,7 @@ function finishPractice(){
 }
 function drawPractice(){
   if(!practice || practice.done) return;
+  if(prefs.peekPractice) practice.peeked = true;   // 持久化偏好下新会话也会渲染背题，需据实标记本轮
   const i = practice.cur, qi = practice.list[i], q = qAt(qi);
   const stt = prefs.peekPractice ? null : (practice.st[qi] || null);
   document.getElementById('practiceBox').innerHTML = qCard(qi,{n:i+1,total:practice.list.length,
@@ -1227,7 +1228,7 @@ function startWrong(hardOnly){
   let list = Object.keys(m).map(Number).filter(qi=>qi<BANK.q.length && BANK.q[qi] && !m[qi].mastered);
   if(hardOnly) list = list.filter(qi=>m[qi].fails>=HIGH_FAILS);
   if(!list.length) return;
-  practice = {list: weightedOrder(list, qi=>m[qi].fails), cur:0, st:{}, done:false, src: hardOnly?'hard':'wrong'};
+  practice = {list: weightedOrder(list, qi=>m[qi].fails), cur:0, st:{}, done:false, src: hardOnly?'hard':'wrong', peeked:false};
   go('practice');
 }
 
