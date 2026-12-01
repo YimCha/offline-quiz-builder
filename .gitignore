@@ -4,6 +4,9 @@ data/
 # 生成的离线工具（单文件，内嵌全部题库数据，文件名来自 config 的「工具配置」，不提交）
 /*.html
 
+# 打印成品（按日期归档的试卷 docx/pdf，含业务信息，不提交）
+/*/exam-papers/
+
 # build_bank.py 生成的成品文件名（测试脚本据此定位，不提交）
 src/debug/_output.json
 
