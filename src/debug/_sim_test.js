@@ -577,6 +577,106 @@ ok(persistedResult.includes('不计分') && !persistedResult.includes('答错'),
 __h.togglePeekMode();
 __h.setPractice(null); go('home');
 
+// 28) 学习进度：未学 / 学习中 / 已掌握
+__h.resetPw();
+__h.st().pos = 0;
+const poolAll = poolFor(0).all;
+const qiA = poolAll[0], qiB = poolAll[1], qiC = poolAll[2];
+recordProg(qiA, true); recordProg(qiA, true); recordProg(qiA, true);
+recordProg(qiB, false);
+ok(qLearnState(qiA)==='mastered' && qLearnState(qiB)==='learning' && qLearnState(qiC)==='unlearned', '进度三态：连对3次已掌握、答错学习中、未练未学');
+const lss = learnStats();
+ok(lss.sum.total===poolAll.length && lss.sum.mastered===1 && lss.sum.learning===1 && lss.sum.unlearned===poolAll.length-2, '进度统计与题库总数一致');
+ok(lss.chapters.length>0 && lss.chapters.every(c=>c.total>0), '章节正确率按章聚合');
+ok(vWrong().includes('学习进度') && vWrong().includes('章节正确率') && vWrong().includes('未学'), '错题本页含学习进度与章节正确率');
+
+// 29) 错因标签
+__h.resetPw();
+recordWrong(0, qiA, false, ['A']);
+toggleReason(qiA, 0); toggleReason(qiA, 1);
+ok(__h.pw()[0][qiA].reasons.join(',')==='概念不清,记忆模糊', '错因标签可多选并保存');
+toggleReason(qiA, 0);
+ok(__h.pw()[0][qiA].reasons.join(',')==='记忆模糊', '再次点击取消标签');
+ok(vWrong().includes('rtag') && vWrong().includes('记忆模糊'), '错题本详情展示错因标签');
+
+// 30) 复习节奏：下次复习间隔与今日到期
+__h.resetPw();
+recordWrong(0, qiA, false); recordWrong(0, qiA, false);
+const rA = __h.pw()[0][qiA];
+ok(rA.next > Date.now() && rA.next <= Date.now()+3*86400000, '答错后按频次安排下次复习（2 天档）');
+ok(reviewDueText(rA).includes('天后'), '展示下次复习间隔', reviewDueText(rA));
+rA.next = Date.now() - 1000;
+ok(wrongDue(0).map(r=>r.qi).includes(qiA), '到期错题进入今日复习清单');
+startDue();
+ok(__h.practice() && __h.practice().src==='due' && __h.practice().list.includes(qiA), '今日复习可启动练习');
+__h.setPractice(null); clearPracticeSession(); go('home');
+
+// 31) 断点续做：保存、恢复与内容校验
+__h.resetPw();
+const stS = __h.st(); stS.pos=0; stS.punits=null; stS.ptypes=[true,true,true]; stS.porder='rand';
+const sessList = buildPracticeList().slice(0, 5);
+__h.setPractice({list:sessList, cur:2, st:{[sessList[0]]:{ua:['A'],ok:true}}, done:false, src:'normal', peeked:false});
+savePracticeSession();
+const sessRaw = JSON.parse(localStorage.getItem('exam_tool_practice_session_v1'));
+ok(sessRaw && sessRaw.list.length===5 && sessRaw.keys.length===5, '练习进度写入本机');
+__h.setPractice(null);
+ok(practiceRestore() && __h.practice().cur===2 && __h.practice().list.length===5 && __h.practice().st[sessList[0]] && __h.practice().st[sessList[0]].ok, '刷新后恢复题号与作答');
+__h.setPractice(null);
+const badSess = JSON.parse(localStorage.getItem('exam_tool_practice_session_v1'));
+badSess.keys[0] = '坏题';
+localStorage.setItem('exam_tool_practice_session_v1', JSON.stringify(badSess));
+ok(!practiceRestore(), '题目内容不一致时拒绝恢复旧断点');
+clearPracticeSession(); go('home');
+
+// 32) 离开页面保护
+__h.setExam(null);
+__h.setPractice({list:[0],cur:0,st:{},done:false,src:'normal'});
+ok(hasActiveWork()===true, '练习进行中触发离开保护');
+__h.setPractice({list:[0],cur:0,st:{},done:true,src:'normal'});
+ok(hasActiveWork()===false, '练习结束后不再拦截');
+__h.setPractice(null); __h.setExam(null);
+
+// 33) 多选题漏选 / 多选明细
+const mqi = BANK.q.findIndex(q=>q.t===1), mq3 = BANK.q[mqi];
+const onlyLost = multiDiff(mq3, [mq3.a[0]]);
+ok(onlyLost.includes('漏选') && !onlyLost.includes('多选：'), '只漏选时提示漏选', onlyLost);
+const extraKey = ['A','B','C','D','E','F','G','H'].find(L=>!mq3.a.includes(L));
+ok(multiDiff(mq3, [...mq3.a, extraKey]).includes('多选：'), '多选额外项时提示多选');
+ok(qCard(mqi,{instant:true,st:{ua:[mq3.a[0]],ok:false}}).includes('漏选：'), '刷题作答卡展示漏选明细');
+
+// 34) 单题重做
+redoOne(mqi);
+ok(__h.view()==='practice' && __h.practice() && __h.practice().src==='redo' && __h.practice().list[0]===mqi, '单题重做进入练习');
+__h.setPractice(null); clearPracticeSession(); go('home');
+
+// 35) 与上次同模式成绩对比
+__h.resetPw();
+let e1 = mkExam(); __h.setExam(e1);
+e1.paper.forEach(qi=>{ const q=BANK.q[qi]; e1.ans[qi] = q.t===1 ? [...q.a] : [q.a]; });
+submitExam();
+ok(__h.pw()['h:0:exam'] && __h.pw()['h:0:exam'].score===80, '考试完成记录同模式成绩');
+let e2 = mkExam(); __h.setExam(e2);
+e2.paper.forEach(qi=>{ const q=BANK.q[qi];
+  if(q.t===2){ e2.ans[qi] = [q.a==='对'?'错':'对']; }
+  else { e2.ans[qi] = [['A','B','C','D','E','F','G','H'].find(x=>!q.a.includes(x))]; }
+});
+submitExam();
+ok(__h.exam().prev && __h.exam().prev.score===80, '第二场带出上次同模式成绩');
+ok(vExamResult().includes('上次同模式') && vExamResult().includes('下降'), '成绩页展示与上次同模式对比');
+__h.resetPw();
+const qsolo = BANK.q.findIndex(q=>q.t===0);
+__h.setPractice({list:[qsolo],cur:0,st:{},done:false,src:'normal'}); finishPractice();
+ok(__h.pw()['h:0:practice'] && __h.pw()['h:0:practice'].pct===0, '练习完成记录同模式成绩');
+__h.setPractice({list:[qsolo],cur:0,st:{[qsolo]:{ua:[BANK.q[qsolo].a],ok:true}},done:false,src:'normal'}); finishPractice();
+ok(__h.practice().prev && __h.practice().prev.pct===0, '练习结果带出上次同模式对比');
+ok(vPracticeResult().includes('上次同模式'), '练习结果页展示对比');
+__h.setPractice(null); go('home');
+
+// 36) 错题本分段展示与今日到期入口
+const wpage2 = vWrong();
+ok(wpage2.includes('学习进度') && wpage2.includes('未学') && wpage2.includes('学习中') && wpage2.includes('已掌握'), '错题本分段展示三态');
+ok(wpage2.includes('今日到期') && wpage2.includes('复习今日到期'), '错题本展示今日到期与复习入口');
+
 console.log(fails? `\n存在 ${fails} 个 FAIL`:'\n全部 PASS');
 process.exit(fails?1:0);
 })();

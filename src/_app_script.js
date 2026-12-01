@@ -274,6 +274,10 @@ function updateRecBar(){
 }
 window.addEventListener('load', recRestore);
 window.addEventListener('pagehide', ()=>{ recFlush(); });
+/* 离开保护：考试/练习进行中刷新或关页时让浏览器弹确认（进度本身已自动保存） */
+window.addEventListener('beforeunload', e=>{
+  if(hasActiveWork()){ e.preventDefault(); e.returnValue = ''; return ''; }
+});
 
 function load(){
   try{ const d = JSON.parse(localStorage.getItem(KEY));
@@ -827,16 +831,23 @@ function submitExam(auto){
   const marked = Object.keys(exam.mark).length;
   const un = exam.paper.length - answered;
   if(!auto && !confirm(`已答 ${answered} 题 · 未答 ${un} 题${marked?` · 标记 ${marked} 题`:''}\n确定交卷？`)) return;
+  const prevHist = histGet('exam');
   let score=0;
   const stt={A:{g:0,f:0},B:{g:0,f:0},C:{g:0,f:0}}, tst={0:{g:0,f:0},1:{g:0,f:0},2:{g:0,f:0}};
   exam.paper.forEach(qi=>{
-    const q=qAt(qi), ua=exam.ans[qi]||[], cls=clsOf(qi);
+    const q=qAt(qi), ua=exam.ans[qi]||[], cls=clsOf(qi), ok=judgeOK(q,ua);
     stt[cls].f++; tst[q.t].f++;
-    if(judgeOK(q,ua)){
+    if(ok){
       score++; stt[cls].g++; tst[q.t].g++;
     }
     else if(ua.length){ recordWrong(st.pos, qi, false, ua); }
+    if(ua.length) recordProg(qi, ok, true);   // 作答过的题计入学习进度（未答仍算未学）
   });
+  const full = exam.paper.length, pctv = full ? Math.round(score / full * 100) : 0;
+  exam.prev = (prevHist && prevHist.at) ? prevHist : null;
+  exam.pct = pctv;
+  histPut('exam', {at:Date.now(), score, full, pct:pctv});
+  pSave();
   save();
   exam.score=score; exam.done=true; exam.tst=tst; exam.stt=stt;
   exam.used = Math.round((Date.now()-exam.start)/1000);
@@ -879,11 +890,14 @@ function reviewDetail(qi){
     }).join('');
   }
   const rightStr = q.t===2 ? (q.a==='对'?'对':'错') : right.join('、');
+  const md = q.t===1 && ua.length ? multiDiff(q, ua) : '';
   return `<div class="rv-inner">
     <div class="rv-stem-full">${esc(q.s)}</div>
     <div class="rv-opts">${opts}</div>
     <div class="rv-answer">你的答案：<b>${ua.join('')||'未作答'}</b>　·　正确答案：<b class="okc">${rightStr}</b></div>
+    ${md?`<div class="p-diff">${md}</div>`:''}
     ${q.n?`<div class="rv-note">解析：${esc(q.n)}</div>`:''}
+    <div class="rv-actions"><button class="btn sm ghost" onclick="event.stopPropagation();redoOne(${qi})">重做此题</button></div>
   </div>`;
 }
 function toggleReview(i){
@@ -931,6 +945,9 @@ function vExamResult(){
     </div>
     <div class="score">${s}<small> / ${full} 分</small></div>
     <div class="verdict">${verdict}</div>
+    <div class="cmp-line">${exam.prev
+      ? `上次同模式：<b class="num">${exam.prev.score}/${exam.prev.full}</b> 分（${exam.prev.pct}%）· 本次${pct-exam.prev.pct>=0?'提升':'下降'} <b class="num">${Math.abs(pct-exam.prev.pct)}</b> 个百分点`
+      : '首次完成该岗位模拟考试，暂无同模式对比'}</div>
     <div class="rv-meta-row">
       <span>用时 ${fmtTime(exam.used)}</span><span>共 ${exam.paper.length} 题</span>
       <span>${BANK.positions[st.pos].name}</span>
@@ -951,6 +968,157 @@ function vExamResult(){
 
 /* ================= 刷题练习 ================= */
 let practice = null;
+
+/* ---- 练习断点：每次答题/翻页自动存本机，刷新或关页后可继续 ---- */
+const SESSION_KEY = 'exam_tool_practice_session_v1';
+const SESSION_TTL = 7 * 86400000;   // 超过 7 天的旧断点自动丢弃
+function practiceBankTag(){ return activeCB ? 'C' + activeCB.id : 'B'; }
+function readPracticeSession(){
+  let d;
+  try{ d = JSON.parse(localStorage.getItem(SESSION_KEY)); }catch(e){ return null; }
+  if(!d || !Array.isArray(d.list) || !d.list.length || !Array.isArray(d.keys) || d.keys.length !== d.list.length) return null;
+  if(String(d.bank || '') !== practiceBankTag() || (d.pos | 0) !== st.pos) return null;
+  for(let i=0; i<d.list.length; i++){
+    const qi = d.list[i];
+    if(!(qi >= 0 && qi < BANK.q.length) || qKey(BANK.q[qi]) !== d.keys[i]) return null;
+  }
+  return d;
+}
+function savePracticeSession(){
+  try{
+    if(!practice || practice.done){ localStorage.removeItem(SESSION_KEY); return; }
+    const d = {
+      bank:practiceBankTag(), pos:st.pos, cur:practice.cur, src:practice.src || 'normal',
+      list:practice.list.slice(), keys:practice.list.map(qi=>qKey(qAt(qi))),
+      st:{}, peeked:!!practice.peeked, at:Date.now(),
+    };
+    Object.keys(practice.st).forEach(qi=>{
+      const s = practice.st[qi];
+      if(s && Array.isArray(s.ua)) d.st[qi] = {ua:s.ua.slice(), ok:!!s.ok};
+    });
+    localStorage.setItem(SESSION_KEY, JSON.stringify(d));
+  }catch(e){}
+}
+function clearPracticeSession(){ try{ localStorage.removeItem(SESSION_KEY); }catch(e){} }
+function practiceRestore(){
+  const d = readPracticeSession();
+  if(!d) return false;
+  if(d.at && Date.now() - d.at > SESSION_TTL){ clearPracticeSession(); return false; }
+  const stt = {};
+  Object.keys(d.st || {}).forEach(qi=>{
+    const s = d.st[qi];
+    if(s && Array.isArray(s.ua)) stt[qi] = {ua:s.ua.slice(), ok:!!s.ok};
+  });
+  practice = {
+    list:d.list.slice(), cur:Math.min(Math.max(0, d.cur | 0), d.list.length - 1), st:stt,
+    done:false, src:d.src || 'normal', peeked:!!d.peeked, savedAt:d.at || 0,
+  };
+  return true;
+}
+function resumePractice(){ if(practiceRestore()) go('practice'); else render(); }
+function discardResume(){ practice = null; clearPracticeSession(); render(); }
+function hasActiveWork(){ return !!(exam && !exam.done) || !!(practice && !practice.done); }
+
+/* ---- 学习进度：未学 / 学习中 / 已掌握，以及章节正确率 ---- */
+function progBucketKey(pi){ return 'p:' + posKey(pi); }
+function progMap(pi){ const k = progBucketKey(pi == null ? st.pos : pi); return pw[k] || (pw[k] = {}); }
+function progRec(qi, pi){
+  const q = qAt(qi); if(!q) return null;
+  const m = pw[progBucketKey(pi == null ? st.pos : pi)] || {};
+  return m[qKey(q)] || null;
+}
+function recordProg(qi, ok, noSave){
+  const q = qAt(qi); if(!q) return;
+  const m = progMap(), k = qKey(q);
+  const r = m[k] || (m[k] = {n:0, okN:0, streak:0, last:0, ok:false});
+  r.n++;
+  if(ok){ r.okN++; r.streak++; r.ok = true; }
+  else { r.streak = 0; r.ok = false; }
+  r.last = Date.now();
+  if(!noSave) pSave();
+}
+function qLearnState(qi){
+  const wr = (pw[posKey(st.pos)] || {})[qi];
+  if(wr && wr.mastered) return 'mastered';
+  const r = progRec(qi);
+  if(!r || !r.n) return 'unlearned';
+  return r.streak >= MASTER_STREAK ? 'mastered' : 'learning';
+}
+function learnStats(){
+  const pool = (pools[st.pos] || {all:[]}).all;
+  const sum = {total:pool.length, unlearned:0, learning:0, mastered:0, n:0, okN:0};
+  const by = new Map();
+  pool.forEach(qi=>{
+    const q = qAt(qi), stt = qLearnState(qi), r = progRec(qi);
+    sum[stt]++;
+    if(r){ sum.n += r.n; sum.okN += r.okN; }
+    const o = by.get(q.ch) || {ci:q.ch, name:BANK.chapters[q.ch] || '', total:0, unlearned:0, learning:0, mastered:0, n:0, okN:0};
+    o.total++; o[stt]++;
+    if(r){ o.n += r.n; o.okN += r.okN; }
+    by.set(q.ch, o);
+  });
+  return {sum, chapters:[...by.values()].sort((a,b)=>a.ci-b.ci)};
+}
+
+/* ---- 同模式成绩：只保留上一次，用于结果页对比 ---- */
+function histKey(mode){ return 'h:' + posKey(st.pos) + ':' + mode; }
+function histGet(mode){ return pw[histKey(mode)] || null; }
+function histPut(mode, obj){ pw[histKey(mode)] = obj; }
+
+/* ---- 错题复习节奏：按错误次数与连对情况给出下次复习间隔 ---- */
+function reviewGapDays(r){
+  const base = [1, 2, 4, 7][Math.min(3, Math.max(0, (r.fails || 1) - 1))];
+  const mul = Math.min(4, 1 + Math.floor((r.streak || 0) / 2));   // 连对后逐步拉长
+  return Math.min(30, base * mul);
+}
+function reviewDueText(r){
+  if(!r || r.mastered) return '';
+  if(!r.next) return '待复习';
+  const left = r.next - Date.now();
+  if(left <= 0) return '今日待复习';
+  const d = Math.ceil(left / 86400000);
+  return d <= 1 ? '明天复习' : `${d} 天后复习`;
+}
+function wrongDue(pi){
+  const now = Date.now();
+  return wrongRecs(pi).filter(r=>!r.mastered && (!r.next || r.next <= now));
+}
+const WRONG_REASONS = ['概念不清','记忆模糊','审题失误','选项混淆','粗心大意'];
+function reasonTagsHTML(r){
+  const has = Array.isArray(r.reasons) ? r.reasons : [];
+  return `<div class="rv-reasons"><span>错因</span>${WRONG_REASONS.map((n,i)=>
+    `<button class="rtag ${has.includes(n)?'on':''}" onclick="event.stopPropagation();toggleReason(${r.qi},${i})">${n}</button>`).join('')}</div>`;
+}
+function toggleReason(qi, i){
+  const r = wrongP(st.pos)[qi];
+  if(!r) return;
+  r.reasons = Array.isArray(r.reasons) ? r.reasons : [];
+  const n = WRONG_REASONS[i], j = r.reasons.indexOf(n);
+  if(j >= 0) r.reasons.splice(j, 1); else r.reasons.push(n);
+  pSave(); render();
+}
+/* 多选题错因：具体指出漏选/多选了哪几个 */
+function multiDiff(q, ua){
+  if(!q || q.t !== 1) return '';
+  ua = Array.isArray(ua) ? ua : [];
+  const right = [...q.a];
+  const lost = right.filter(L=>!ua.includes(L));
+  const extra = ua.filter(L=>!right.includes(L));
+  const label = L => {
+    const i = 'ABCDEFGH'.indexOf(L);
+    return i >= 0 && q.o[i] ? `${L} ${q.o[i]}` : L;
+  };
+  const parts = [];
+  if(lost.length) parts.push(`漏选：${lost.map(label).join('、')}`);
+  if(extra.length) parts.push(`多选：${extra.map(label).join('、')}`);
+  return parts.join('；');
+}
+function redoOne(qi){
+  if(!(qi >= 0 && qi < BANK.q.length)) return;
+  practice = {list:[qi], cur:0, st:{}, done:false, src:'redo', peeked:false};
+  savePracticeSession();
+  go('practice');
+}
 
 function practiceUnits(){
   if(activeCB){   // 自定义题库：一个章节就是一个练习范围，只取当前岗位可见的章节
@@ -995,6 +1163,7 @@ function startPractice(){
   const list = buildPracticeList();
   if(!list.length){ alert('当前筛选没有可练题目，请调整范围或题型'); return; }
   practice = {list, cur:0, st:{}, done:false, src:'normal', peeked:false};
+  savePracticeSession();
   go('practice');
 }
 function vPractice(){
@@ -1038,7 +1207,15 @@ function vPracticeSetup(){
   const orderBtns = [['rand','随机混合'],['seq','按章节顺序']].map(o=>
     `<button class="seg ${st.porder===o[0]?'on':''}" onclick="setPOrder('${o[0]}')">${o[1]}</button>`).join('');
   const cnt = buildPracticeList().length;
+  const sv = readPracticeSession();
+  const resumeBar = sv ? `
+    <div class="resume-bar">
+      <span>上次练习停在第 <b class="num">${(sv.cur | 0) + 1}</b> / <b class="num">${sv.list.length}</b> 题</span>
+      <button class="btn sm primary" onclick="resumePractice()">继续练习</button>
+      <button class="btn sm ghost" onclick="discardResume()">放弃</button>
+    </div>` : '';
   return `
+  ${resumeBar}
   <div class="p-setup card">
     <div class="seal-ring" style="margin:0 auto 6px">练</div>
     <div class="es-title">刷题练习 · ${esc(pos.name)}</div>
@@ -1057,34 +1234,52 @@ function vPracticeSetup(){
 }
 function vPracticeResult(){
   const p = practice, wrong = p.total - p.ok;
-  const remain = p.src!=='normal' ? wrongAct(st.pos) : null;
-  const peekOnly = p.peeked && Object.keys(p.st).length===0;
+  const remain = p.src!=='normal' && p.src!=='redo' ? wrongAct(st.pos) : null;
+  const peekOnly = p.peekOnly != null ? p.peekOnly : (p.peeked && Object.keys(p.st).length===0);
+  const prev = p.prev;
+  const cmp = (!peekOnly && prev && prev.at)
+    ? `<div class="cmp-line">上次同模式：<b class="num">${prev.pct}%</b>（${prev.ok}/${prev.full} 题）· 本次${p.pct-prev.pct>=0?'提升':'下降'} <b class="num">${Math.abs(p.pct-prev.pct)}</b> 个百分点</div>`
+    : '';
   return `
   <div class="card result-hero" style="max-width:640px;margin:0 auto">
     ${peekOnly?`<div class="score" style="font-size:34px">背题完成</div>
     <div class="verdict">已背 ${p.total} 题 · 不计分</div>`:`<div class="score">${p.ok}<small> / ${p.total} 题</small></div>
     <div class="verdict">答对 ${p.ok} 题 · 答错 ${wrong} 题${remain!=null?` · 错题本剩余 <b class="num">${remain}</b> 题`:''}</div>`}
+    ${cmp}
     <div class="es-actions" style="margin-top:16px">
-      <button class="btn primary" onclick="finishPracticeAgain()">再来一组</button>
+      <button class="btn primary" onclick="finishPracticeAgain()">${p.src==='redo'?'再做一次':'再来一组'}</button>
       <button class="btn ghost" onclick="practiceBack()">返回选择</button>
     </div>
   </div>`;
 }
 function finishPracticeAgain(){
-  const src = practice && practice.src;
-  practice = null;
-  if(src==='normal') startPractice();
+  const p = practice;
+  practice = null; clearPracticeSession();
+  if(!p) return;
+  if(p.src==='normal') startPractice();
+  else if(p.src==='redo') redoOne(p.list[0]);
   else go('wrong');
 }
 function practiceBack(){
-  const back = practice && practice.src!=='normal' ? 'wrong' : 'practice';
-  practice = null; go(back);
+  const back = practice && (practice.src!=='normal' && practice.src!=='redo') ? 'wrong' : 'practice';
+  practice = null; clearPracticeSession(); go(back);
 }
 function finishPractice(){
   if(!practice || practice.done) return;
   let ok = 0;
   practice.list.forEach(qi=>{ if(practice.st[qi] && practice.st[qi].ok) ok++; });
   practice.ok = ok; practice.total = practice.list.length; practice.done = true;
+  const peekOnly = practice.peeked && Object.keys(practice.st).length===0;
+  practice.peekOnly = peekOnly;
+  if(!peekOnly && practice.total){
+    const pctv = Math.round(ok / practice.total * 100);
+    const prev = histGet('practice');
+    practice.pct = pctv;
+    practice.prev = (practice.src !== 'redo' && prev && prev.at) ? prev : null;
+    if(practice.src !== 'redo') histPut('practice', {at:Date.now(), ok, full:practice.total, pct:pctv});
+    pSave();
+  }
+  clearPracticeSession();
   render();
 }
 function drawPractice(){
@@ -1135,6 +1330,8 @@ function lockPractice(qi, ua){
   const ok = judgeOK(qAt(qi), ua);
   practice.st[qi] = {ua, ok};
   recordWrong(st.pos, qi, ok, ua);
+  recordProg(qi, ok);
+  savePracticeSession();
   updatePracticeHead(); drawPractice();
   syncQnav(practice.cur<=0, practice.cur>=practice.list.length-1);
   // 答对且开启自动跳：停留 900ms 看到反馈后跳下一题；答错始终停留看解析
@@ -1143,12 +1340,13 @@ function lockPractice(qi, ua){
     setTimeout(()=>{ if(practice && !practice.done && view==='practice' && practice.cur===my) nextPractice(); }, 900);
   }
 }
-function prevPractice(){ if(!practice||practice.done)return; if(practice.cur>0){practice.cur--;drawPractice();} }
-function nextPractice(){ if(!practice||practice.done)return; if(practice.cur<practice.list.length-1){practice.cur++;drawPractice();} }
-function jumpPractice(i){ if(!practice||practice.done)return; practice.cur=i; drawPractice(); }
+function prevPractice(){ if(!practice||practice.done)return; if(practice.cur>0){practice.cur--;savePracticeSession();drawPractice();} }
+function nextPractice(){ if(!practice||practice.done)return; if(practice.cur<practice.list.length-1){practice.cur++;savePracticeSession();drawPractice();} }
+function jumpPractice(i){ if(!practice||practice.done)return; practice.cur=i; savePracticeSession(); drawPractice(); }
 function exitPractice(){
-  if(practice && !practice.done && !confirm('退出后本次刷题进度将丢失，确定返回？')) return;
-  practiceBack();
+  if(practice && !practice.done && !confirm('退出后本次进度会保留，下次可在刷题练习页继续。确定返回？')) return;
+  practice = null;   // 保留断点，回到练习设置页可继续
+  go('practice');
 }
 
 /* ================= 错题本 ================= */
@@ -1224,13 +1422,17 @@ function recordWrong(pi, qi, ok, ua){
     const r = m[qi] || (m[qi] = {qi, fails:0, streak:0, mastered:false});
     r.k = qKey(q); r.s = q.s;   // 内容键 + 题干快照，供题库换版后重定位
     r.fails++; r.streak = 0; r.mastered = false;   // 答错：次数只增不减，连对计数清零并拉回待复习
+    r.last = Date.now();
+    r.next = r.last + reviewGapDays(r) * 86400000;   // 按错误频次安排下次复习
     if(ua) r.ua = ua.slice();   // 保存当时作答（拷贝，防外部引用变更）；不传则不写字段，兼容旧记录
   } else {
     const r = m[qi];
     if(r && !r.mastered){
       r.k = qKey(q); r.s = q.s;
       r.streak++;
-      if(r.streak >= MASTER_STREAK) r.mastered = true;   // 连对 N 次移入已掌握，历史错次保留
+      r.last = Date.now();
+      if(r.streak >= MASTER_STREAK){ r.mastered = true; r.next = 0; }   // 连对 N 次移入已掌握，历史错次保留
+      else r.next = r.last + reviewGapDays(r) * 86400000;               // 还没掌握：把下次复习往后推
     }
   }
   pSave();
@@ -1242,13 +1444,44 @@ function freqBadge(r){
   return `<span class="freq f1">×${r.fails}</span>`;
 }
 function vWrong(){
-  const pos = BANK.positions[st.pos];
+  const pos = BANK.positions[st.pos] || {name:''};
   const m = wrongP(st.pos);
   const recs = Object.keys(m).map(Number).filter(qi=>qi<BANK.q.length && m[qi])
-    .map(qi=>({qi, fails:m[qi].fails, streak:m[qi].streak, mastered:!!m[qi].mastered, ua:m[qi].ua}));
-  const act = recs.filter(r=>!r.mastered), okd = recs.filter(r=>r.mastered);
+    .map(qi=>({qi, fails:m[qi].fails, streak:m[qi].streak, mastered:!!m[qi].mastered,
+      ua:m[qi].ua, reasons:m[qi].reasons, next:m[qi].next, last:m[qi].last}));
+  const act = recs.filter(r=>!r.mastered).sort((a,b)=>{
+    const an = a.next || 0, bn = b.next || 0;
+    if(an !== bn) return an - bn;             // 先复习到期/未安排的题
+    return b.fails - a.fails;                 // 同一天到期的先复习高频错题
+  });
+  const okd = recs.filter(r=>r.mastered).sort((a,b)=>b.fails-a.fails);
   const high = act.filter(r=>r.fails>=HIGH_FAILS).length;
+  const dueN = act.filter(r=>!r.next || r.next<=Date.now()).length;
   const stale = wrongStale(st.pos);
+  const ls = learnStats();
+  const total = ls.sum.total || 0;
+  const overall = ls.sum.n ? Math.round(ls.sum.okN/ls.sum.n*100) : null;
+  const seg = (name, n, color, note) => `
+    <div class="card p-setup" style="padding:20px">
+      <div class="panel-title">${name}</div>
+      <div class="score" style="font-size:40px;margin:2px 0">${n}<small> 题</small></div>
+      <div class="prog-track"><i style="width:${total?n/total*100:0}%;background:${color}"></i></div>
+      <div style="font-size:12.5px;color:var(--muted);margin-top:8px">${note}</div>
+    </div>`;
+  const chRows = ls.chapters.map(o=>{
+    const pct = o.n ? Math.round(o.okN/o.n*100) : null;
+    return `<div class="ch-tr">
+      <span class="ch-name">${esc(o.name)}</span>
+      <span class="ch-total num">${o.total}</span>
+      <span class="ch-seg">
+        <i style="width:${o.total?o.unlearned/o.total*100:0}%;background:var(--faint)"></i>
+        <i style="width:${o.total?o.learning/o.total*100:0}%;background:var(--b)"></i>
+        <i style="width:${o.total?o.mastered/o.total*100:0}%;background:var(--good)"></i>
+      </span>
+      <span class="ch-nums num">${o.unlearned} / ${o.learning} / ${o.mastered}</span>
+      <span class="ch-pct num ${pct!=null && pct<60?'bad':''}">${pct==null?'—':pct+'%'}</span>
+    </div>`;
+  }).join('');
   const row = r => {
     const q = BANK.q[r.qi];
     return `<div class="review-row" onclick="toggleReviewP(${r.qi})">
@@ -1256,6 +1489,7 @@ function vWrong(){
       <span class="rv-chap">${BANK.chapters[q.ch]}</span>
       <span class="rv-stem">${esc(q.s)}</span>
       ${freqBadge(r)}
+      <span class="rv-due">${reviewDueText(r)}</span>
       <span class="rv-meta num">错${r.fails}次</span>
       <div class="rv-detail" id="rv-d-${r.qi}">${reviewPractice(r)}</div>
     </div>`;
@@ -1278,13 +1512,30 @@ function vWrong(){
   </div>
   ${stale?`<div class="dz-warn" style="margin:0 0 16px">有 <b>${stale}</b> 条记录对应的题目已不在当前题库（题库换版或重新导入）。它们不计入下面的统计，也不会被复习到。
     <button class="btn sm ghost" style="margin-left:10px" onclick="wrongClearStale(${st.pos})">清除这些记录</button></div>`:''}
+  <div class="sec-title"><span class="diamond"></span><h2>学习进度</h2><small>未学 / 学习中 / 已掌握</small></div>
+  <div class="grid c3" style="margin-bottom:16px">
+    ${seg('未学', ls.sum.unlearned, 'var(--faint)', '还没有练习记录')}
+    ${seg('学习中', ls.sum.learning, 'var(--b)', `练过，但还没连对 ${MASTER_STREAK} 次`)}
+    ${seg('已掌握', ls.sum.mastered, 'var(--good)', `连对 ${MASTER_STREAK} 次或错题本已掌握`)}
+  </div>
+  <div class="card p-setup" style="padding:20px;margin-bottom:16px">
+    <div class="panel-title">章节正确率
+      <span class="ch-sum">已练 ${ls.sum.n} 题次 · 答对 ${ls.sum.okN} 次 · 总正确率 <b class="num">${overall==null?'—':overall+'%'}</b></span>
+    </div>
+    ${chRows?`<div class="ch-table">
+      <div class="ch-tr ch-head"><span class="ch-name">章节</span><span class="ch-total">题</span><span class="ch-seg">进度条</span><span class="ch-nums">未学 / 学习中 / 已掌握</span><span class="ch-pct">正确率</span></div>
+      ${chRows}
+    </div>`:'<div class="dz-note" style="margin:0">当前岗位还没有可统计的题目。</div>'}
+  </div>
+  <div class="sec-title"><span class="diamond"></span><h2>错题复习</h2><small>按错误频次安排下次复习</small></div>
   <div class="grid c3" style="margin-bottom:16px">
     <div class="card p-setup" style="padding:20px">
       <div class="panel-title">待复习</div>
       <div class="score" style="font-size:44px;margin:2px 0">${act.length}<small> 题</small></div>
-      <div style="font-size:12.5px;color:var(--muted)">高频（≥${HIGH_FAILS} 次）<b class="num" style="color:var(--gold-hi)">${high}</b> 题</div>
+      <div style="font-size:12.5px;color:var(--muted)">今日到期 <b class="num" style="color:var(--gold-hi)">${dueN}</b> 题 · 高频（≥${HIGH_FAILS} 次）<b class="num" style="color:var(--gold-hi)">${high}</b> 题</div>
       <div class="q-foot" style="margin-top:16px">
-        <button class="btn primary" ${high?'':'disabled'} onclick="startWrong(true)">强化练习 ${high?`（${high} 题）`:''}</button>
+        <button class="btn primary" ${dueN?'':'disabled'} onclick="startDue()">复习今日到期 ${dueN?`（${dueN} 题）`:''}</button>
+        <button class="btn ghost" ${high?'':'disabled'} onclick="startWrong(true)">强化练习 ${high?`（${high} 题）`:''}</button>
         <button class="btn ghost" ${act.length?'':'disabled'} onclick="startWrong(false)">重刷全部</button>
       </div>
     </div>
@@ -1299,7 +1550,7 @@ function vWrong(){
       <div style="font-size:12.5px;color:var(--muted)">含已掌握，错误次数只增不减</div>
     </div>
   </div>
-  <div class="sec-title"><span class="diamond"></span><h2>待复习</h2><small>点击行展开解析</small></div>
+  <div class="sec-title"><span class="diamond"></span><h2>待复习</h2><small>点击行展开解析、打错因标签或单题重做</small></div>
   <div class="card" style="padding:6px 0">${actRows}</div>
   <div class="sec-title"><span class="diamond"></span><h2>已掌握</h2><small>可拉回待复习</small></div>
   <div class="card" style="padding:6px 0">${okRows}</div>`;
@@ -1324,10 +1575,14 @@ function reviewPractice(r){
     const i = letters.indexOf(L);
     return i>=0 && q.o[i] ? `${L} ${esc(q.o[i])}` : L;
   }).join('、');
+  const md = q.t===1 && ua.length ? multiDiff(q, ua) : '';
   return `<div class="rv-stem-full">${esc(q.s)}</div>
     <div class="rv-opts">${opts}</div>
-    <div class="rv-answer">正确答案：<b class="okc">${rightStr}</b>　·　错误 <b class="num">${r.fails}</b> 次　·　连对 <b class="num">${r.streak}</b> 次</div>
-    ${q.n?`<div class="rv-note">解析：${esc(q.n)}</div>`:''}`;
+    <div class="rv-answer">正确答案：<b class="okc">${rightStr}</b>　·　错误 <b class="num">${r.fails}</b> 次　·　连对 <b class="num">${r.streak}</b> 次${r.mastered?'':`　·　${reviewDueText(r)}`}</div>
+    ${md?`<div class="p-diff">${md}</div>`:''}
+    ${reasonTagsHTML(r)}
+    ${q.n?`<div class="rv-note">解析：${esc(q.n)}</div>`:''}
+    <div class="rv-actions"><button class="btn sm ghost" onclick="event.stopPropagation();redoOne(${r.qi})">重做此题</button></div>`;
 }
 function toggleReviewP(qi){ const el = document.getElementById('rv-d-'+qi); if(el) el.closest('.review-row').classList.toggle('open'); }
 function reviveWrong(qi){
@@ -1348,6 +1603,16 @@ function startWrong(hardOnly){
   if(hardOnly) list = list.filter(qi=>m[qi].fails>=HIGH_FAILS);
   if(!list.length) return;
   practice = {list: weightedOrder(list, qi=>m[qi].fails), cur:0, st:{}, done:false, src: hardOnly?'hard':'wrong', peeked:false};
+  savePracticeSession();
+  go('practice');
+}
+/* 今日到期复习：只抽已到复习日期（或较早记录没有日期）的待复习错题 */
+function startDue(){
+  const m = wrongP(st.pos);
+  const list = wrongDue(st.pos).map(r=>r.qi).filter(qi=>m[qi] && !m[qi].mastered);
+  if(!list.length){ alert('今天没有到期需要复习的错题'); return; }
+  practice = {list: weightedOrder(list, qi=>m[qi].fails), cur:0, st:{}, done:false, src:'due', peeked:false};
+  savePracticeSession();
   go('practice');
 }
 
@@ -1406,6 +1671,7 @@ function qCard(qi, o){
   } else if(o.instant){
     const answered = !!LK;
     const isMul = q.t===1 && !answered;
+    const md = answered && q.t===1 && !LK.ok ? multiDiff(q, LK.ua) : '';
     foot = `
     <div class="q-foot">
       <button class="btn ghost" onclick="prevPractice()">上一题</button>
@@ -1415,6 +1681,7 @@ function qCard(qi, o){
       <button class="btn primary" onclick="finishPractice()">完成练习</button>
       ${practice && practice.cur<practice.list.length-1?`<button class="btn ghost" onclick="nextPractice()">下一题</button>`:''}
     </div>
+    ${md?`<div class="p-diff">${md}</div>`:''}
     ${answered && q.n?`<div class="p-note">解析：${esc(q.n)}</div>`:''}
     ${answered?`<div class="rv-answer" style="margin-top:14px">你的答案：<b>${LK.ua.join('')||'未作答'}</b>　·　正确答案：<b class="okc">${q.t===2?(q.a==='对'?'对':'错'):right.join('')}</b></div>`:''}`;
   }
@@ -2983,7 +3250,14 @@ function cbDel(id){
   if(!b) return;
   if(!confirm(`删除题库「${b.name}」？\n\n题目和它的错题本记录会一起删除，不可恢复。`)) return;
   cbStore({banks:cb.banks.filter(x=>x.id !== id), cur:cb.cur === id ? null : cb.cur});
-  Object.keys(pw).forEach(k=>{ if(k.indexOf('C' + id + '#') === 0) delete pw[k]; });   // 该题库所有岗位的错题桶
+  Object.keys(pw).forEach(k=>{
+    // 该题库所有岗位的错题桶、学习进度（p:）与成绩记录（h:）
+    if(k.indexOf('C' + id + '#') === 0 || k.indexOf('p:C' + id + '#') === 0 || k.indexOf('h:C' + id + '#') === 0) delete pw[k];
+  });
+  try{
+    const d = JSON.parse(localStorage.getItem(SESSION_KEY));
+    if(d && d.bank === 'C' + id){ clearPracticeSession(); if(activeCB && activeCB.id === id) practice = null; }
+  }catch(e){}
   if(activeCB && activeCB.id === id){ activeCB = null; cbApply(true); }
   pSave(); render();
   dzToast('已删除');
@@ -3536,5 +3810,6 @@ try{
 }catch(e){}
 
 cbBoot();   // 恢复上次使用的自定义题库，并把错题记录按内容键重映射到当前题库
+if(practiceRestore()) view = 'practice';   // 有未完成的练习断点就直接续上
 render();
 if(view==='exam' && exam) examTimerLoop();

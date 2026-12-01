@@ -497,6 +497,36 @@ main.wide{max-width:1280px}
 .cfg-hint{font-size:12px;color:var(--faint);line-height:1.7}
 @media(max-width:760px){.cfg-grid{grid-template-columns:1fr 1fr}}
 
+/* ============ 学习进度 / 复习节奏 / 断点续做 ============ */
+.resume-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 18px;margin-bottom:16px;
+  border:1px solid var(--line2);border-radius:14px;background:rgba(216,167,92,.1);font-size:13.5px}
+.resume-bar span{flex:1;min-width:180px}
+.prog-track{height:8px;border-radius:99px;background:var(--w5);overflow:hidden}
+.prog-track i{display:block;height:100%;border-radius:99px;transition:width .4s ease}
+.ch-sum{font-size:12px;font-weight:400;color:var(--muted);margin-left:10px}
+.ch-table{display:flex;flex-direction:column;gap:2px}
+.ch-tr{display:flex;align-items:center;gap:12px;padding:7px 10px;border-radius:8px;font-size:12.5px}
+.ch-tr:nth-child(even){background:var(--w2)}
+.ch-tr.ch-head{color:var(--faint);font-size:11.5px;padding-top:2px;padding-bottom:4px}
+.ch-tr.ch-head .ch-seg{height:auto;background:none;overflow:visible;display:block;color:var(--faint)}
+.ch-name{flex:1;min-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
+.ch-total{width:44px;text-align:right;color:var(--muted)}
+.ch-seg{display:flex;width:170px;height:7px;border-radius:99px;overflow:hidden;background:var(--w5);flex:none}
+.ch-seg i{display:block;height:100%}
+.ch-nums{width:96px;text-align:right;color:var(--muted);flex:none}
+.ch-pct{width:52px;text-align:right;color:var(--good);flex:none}
+.ch-pct.bad{color:var(--bad)}
+.rv-due{font-size:11.5px;color:var(--gold-hi);white-space:nowrap}
+.rv-reasons{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:10px;font-size:12px;color:var(--muted)}
+.rtag{border:1px solid var(--line);background:var(--w3);color:var(--muted);border-radius:99px;
+  padding:3px 10px;font-size:11.5px;cursor:pointer;font-family:inherit}
+.rtag.on{border-color:var(--line2);background:rgba(216,167,92,.18);color:var(--gold-hi)}
+.p-diff{margin-top:10px;padding:8px 12px;border-radius:10px;border:1px solid rgba(233,104,116,.3);
+  background:rgba(233,104,116,.08);color:var(--bad-hi);font-size:12.5px;line-height:1.7}
+.cmp-line{margin-top:10px;font-size:12.5px;color:var(--muted)}
+.rv-actions{display:flex;gap:8px;margin-top:12px}
+@media(max-width:760px){.ch-seg{width:90px}.ch-nums{width:78px}.ch-pct{width:46px}}
+
 /* 页脚 */
 footer{position:relative;z-index:1;text-align:center;color:var(--faint);font-size:12px;padding:6px 0 24px;letter-spacing:1.5px}
 footer div{margin:2px 0}
