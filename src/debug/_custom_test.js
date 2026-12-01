@@ -210,6 +210,9 @@ const Q_ROWS = [
   ctx.cbConfirmImport();
   ok(T.active && T.active.name === '测试库', '导入后自动激活新题库');
   ok(T.bank.q.length === 4 && T.bank.positions.length === 1, 'BANK 切换为自定义题库');
+  T.st.pos = 3;   // 模拟旧存档里遗留的内置岗位下标
+  T.apply();
+  ok(T.st.pos === 0, '切到自定义题库后岗位下标归零，不会越界', T.st.pos);
   ok(T.view === 'home', '导入后回到题库首页');
   const units = T.units();
   ok(units.length === 2 && units[0].qs.length === 2 && units[1].qs.length === 2, '练习范围按章节拆分', JSON.stringify(units.map(u => u.qs.length)));

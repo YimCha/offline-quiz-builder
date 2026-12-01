@@ -2581,6 +2581,7 @@ function cbAsBank(b){
 }
 function cbApply(reset){
   BANK = activeCB ? cbAsBank(activeCB) : BUILTIN_BANK;
+  if(activeCB) st.pos = 0;   // 自定义题库只有一个“岗位”，旧存档里的岗位下标不能带过来
   pools = buildPools();
   if(reset){
     st.pos = 0; st.rule = null; st.punits = null; st.ptypes = null; save();
@@ -2816,8 +2817,11 @@ function cbEnter(){ cbImp = null; go('custom'); }
 function cbPickFile(){
   const inp = document.createElement('input');
   inp.type = 'file'; inp.accept = '.xlsx';
+  inp.style.display = 'none';
+  document.body.appendChild(inp);   // 挂在 DOM 上，部分浏览器对游离 input 的 click 不弹选择框
   inp.onchange = async ()=>{
     const f = inp.files && inp.files[0];
+    if(inp.parentNode) inp.parentNode.removeChild(inp);
     if(!f) return;
     if(!/\.xlsx$/i.test(f.name)){
       alert('只支持 .xlsx 格式。\n\n如果是 .xls 老格式或 csv，请在 Excel/WPS 里「另存为」.xlsx 再导入。');
@@ -2925,8 +2929,11 @@ function cbFromJson(d){
 function cbImportJson(){
   const inp = document.createElement('input');
   inp.type = 'file'; inp.accept = '.json,application/json';
+  inp.style.display = 'none';
+  document.body.appendChild(inp);
   inp.onchange = ()=>{
     const f = inp.files && inp.files[0];
+    if(inp.parentNode) inp.parentNode.removeChild(inp);
     if(!f) return;
     const rd = new FileReader();
     rd.onload = ()=>{
