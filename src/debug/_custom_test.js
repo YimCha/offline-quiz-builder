@@ -265,6 +265,20 @@ const Q_ROWS = [
   ok(imp.includes('单选 2 / 多选 1 / 判断 1'), '预览页显示题型分布');
   ctx.cbCancelImport();
 
+  head('[12] 导出的 JSON 可以恢复');
+  const jb = ctx.cbFromJson({name: '恢复库', chapters: ['章一'], q: [
+    {t: 0, s: '1、题目一', o: ['甲', '乙'], a: 'B', n: '', ch: 0},
+    {t: 2, s: '判一', o: [], a: '正确', ch: 9},
+    {t: 0, s: '坏题', o: ['甲'], a: 'A', ch: 0},
+    {t: 1, s: '坏多选', o: ['甲', '乙'], a: 'A', ch: 0},
+  ]});
+  ok(!!jb && jb.q.length === 2, '好题保留、坏题跳过', jb && jb.q.length);
+  ok(jb.q[0].s === '题目一' && jb.q[0].a === 'B', '题干清洗与答案保留');
+  ok(jb.q[1].t === 2 && jb.q[1].a === '对' && jb.q[1].o.join('') === '对错', '判断题答案归一');
+  ok(jb.q[1].ch === 0, '章节下标越界时归到第 0 章');
+  ok(ctx.cbFromJson({q: [], chapters: ['a']}) === null, '空题库拒绝恢复');
+  ok(ctx.cbFromJson({q: [{t: 0, s: 'x', o: ['甲', '乙'], a: 'C'}], chapters: ['a']}) === null, '答案越界拒绝恢复');
+
   console.log('\n----------------------------------------');
   console.log(`通过 ${pass} 项，失败 ${fail} 项`);
   if (fail) { console.log('失败项：\n  ' + fails.join('\n  ')); process.exit(1); }

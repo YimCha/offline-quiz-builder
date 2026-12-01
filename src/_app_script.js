@@ -2888,6 +2888,65 @@ function cbExport(id){
   a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
 }
+/* 导出的 JSON 可再导回来；按同一套口径校验，坏题跳过而不是带病入库 */
+function cbFromJson(d){
+  if(!d || !Array.isArray(d.q) || !Array.isArray(d.chapters) || !d.chapters.length) return null;
+  const qs = [];
+  d.q.forEach(q=>{
+    if(!q || (q.t !== 0 && q.t !== 1 && q.t !== 2)) return;
+    const s = cbClean(q.s), rawA = String(q.a == null ? '' : q.a).trim();
+    if(!s || !rawA) return;
+    let o = Array.isArray(q.o) ? q.o.map(x=>String(x == null ? '' : x).trim()) : [];
+    let a;
+    if(q.t === 2){
+      a = cbJudgeOf(rawA, o);
+      if(!a) return;
+      o = ['对','错'];
+    } else {
+      while(o.length && !o[o.length-1]) o.pop();
+      if(o.length < 2 || o.length > 8 || o.indexOf('') >= 0) return;
+      const letters = CB_LETTERS.slice(0, o.length);
+      const raw = rawA.toUpperCase().replace(/[^A-H]/g, '');
+      for(let i=0;i<raw.length;i++) if(letters.indexOf(raw[i]) < 0) return;
+      a = cbPickLetters(rawA, letters, o);
+      if(!a || (q.t === 0 && a.length > 1) || (q.t === 1 && a.length < 2)) return;
+    }
+    let ch = q.ch | 0;
+    if(ch < 0 || ch >= d.chapters.length) ch = 0;
+    qs.push({t:q.t, s, o, a, n:String(q.n == null ? '' : q.n), ch});
+  });
+  if(!qs.length) return null;
+  return {
+    id:cbNextId(),
+    name:(String(d.name == null ? '' : d.name).trim() || '导入的题库').slice(0,40),
+    at:Date.now(), chapters:d.chapters.map(x=>String(x)), q:qs,
+  };
+}
+function cbImportJson(){
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.json,application/json';
+  inp.onchange = ()=>{
+    const f = inp.files && inp.files[0];
+    if(!f) return;
+    const rd = new FileReader();
+    rd.onload = ()=>{
+      let d = null;
+      try{ d = JSON.parse(rd.result); }catch(e){ alert('JSON 格式不正确'); return; }
+      const bank = cbFromJson(d);
+      if(!bank){ alert('这不是本工具导出的题库文件，或里面没有可用题目。'); return; }
+      if(!cbStore({banks:cb.banks.concat([bank]), cur:bank.id})){
+        alert('保存失败：浏览器本地存储空间不足（一般约 5MB）。');
+        return;
+      }
+      activeCB = bank;
+      cbApply(true);
+      render();
+      dzToast('已恢复题库 ' + bank.q.length + ' 题');
+    };
+    rd.readAsText(f);
+  };
+  inp.click();
+}
 
 /* ---- 视图 ---- */
 function cbCard(b){
@@ -2969,6 +3028,7 @@ function vCustom(){
       <div class="dz-actions">
         <button class="btn primary" onclick="cbPickFile()">导入 Excel 题库</button>
         <button class="btn ghost" onclick="cbDownloadTemplate()">下载模板</button>
+        <button class="btn ghost" onclick="cbImportJson()">从备份恢复</button>
       </div>
     </div>
     <div class="dz-note">题库只保存在这台电脑的浏览器里，不会上传到任何服务器；换电脑或换浏览器需要重新导入，可用「导出」备份成 JSON。</div>
