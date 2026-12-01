@@ -372,7 +372,7 @@ function vHome(){
       const pool = poolFor(i);
       const cls = {A:pool.A.length, B:pool.B.length, C:pool.C.length};
       const tot = cls.A+cls.B+cls.C;
-      const w = {A:cls.A/tot*100, B:cls.B/tot*100, C:cls.C/tot*100};
+      const w = tot ? {A:cls.A/tot*100, B:cls.B/tot*100, C:cls.C/tot*100} : {A:0,B:0,C:0};
       return `
       <div class="card pos-card ${i===st.pos?'on':''}" onclick="setPos(${i})">
         <div class="pc-head">
