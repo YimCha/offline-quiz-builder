@@ -134,9 +134,9 @@ const ctx = vm.createContext(sandbox);
 /* ---------- 从构建产物提取真实题库 ---------- */
 const outMeta = JSON.parse(fs.readFileSync(path.join(__dirname, '_output.json'), 'utf-8'));
 const html = fs.readFileSync(path.join(ROOT, outMeta.file), 'utf-8');
-const m = html.match(/const BANK = (.*?);\s*<\/script>/s);
+const m = html.match(/const BUILTIN_BANK = (.*?);\s*<\/script>/s);
 const BANK = JSON.parse(m[1]);
-sandbox.BANK = BANK;
+sandbox.BUILTIN_BANK = BANK;
 
 vm.runInContext(fs.readFileSync(APP, 'utf8'), ctx, { filename: '_app_script.js' });
 vm.runInContext('globalThis.__T = { get paper(){return paper;}, get view(){return view;}, get st(){return st;}, get DEFAULT_TYPES(){return DEFAULT_TYPES;} };', ctx);

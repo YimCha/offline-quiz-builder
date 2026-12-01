@@ -476,6 +476,15 @@ main.wide{max-width:1280px}
 .dz-toast{position:fixed;left:50%;bottom:82px;transform:translateX(-50%);z-index:80;padding:10px 22px;border-radius:99px;font-size:13px;font-weight:700;color:#241708;background:linear-gradient(140deg,#f5e3b8,#c8933f);box-shadow:0 16px 40px -16px rgba(0,0,0,.9);transition:.3s}
 .dz-toast.off{opacity:0;pointer-events:none}
 
+/* ============ 自定义题库 ============ */
+.cb-name{width:100%;padding:11px 14px;border-radius:12px;border:1px solid var(--line);background:var(--w3);color:var(--ink);font-size:14px;font-family:inherit}
+.cb-name:focus{outline:none;border-color:var(--gold)}
+.cb-q{padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--w3);font-size:13.5px;line-height:1.75;margin-bottom:10px}
+.cb-q b{color:var(--gold-hi)}
+.cb-opts{margin-top:5px;color:var(--muted);font-size:12.5px}
+.cb-err{margin-top:12px;max-height:280px;overflow:auto;border-radius:12px;border:1px solid rgba(233,104,116,.35);background:rgba(233,104,116,.06);padding:12px 14px;font-size:12.5px;line-height:1.9}
+.cb-err div{color:var(--bad-hi)}
+
 /* 页脚 */
 footer{position:relative;z-index:1;text-align:center;color:var(--faint);font-size:12px;padding:6px 0 24px;letter-spacing:1.5px}
 footer div{margin:2px 0}
@@ -508,7 +517,7 @@ footer div{margin:2px 0}
 <div id="recBar" class="rec-bar"></div>
 
 <script>
-const BANK = __BANK_DATA__;
+const BUILTIN_BANK = __BANK_DATA__;
 </script>
 <script id="bankRec" type="application/json">__RECORD_DATA__</script>
 <script>const FILE_ID = "__FILE_ID__";</script>

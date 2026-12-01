@@ -125,7 +125,7 @@ const sandbox = {
   requestAnimationFrame(fn) { fn(); },
   matchMedia() { return matchMediaResult; },
   indexedDB: { open() { throw new Error('idb unavailable in test'); } },
-  BANK: { positions: [{ name: '测试岗', b: [], c: [] }], chapters: [], q: [] },
+  BUILTIN_BANK: { positions: [{ name: '测试岗', b: [], c: [] }], chapters: [], q: [] },
 };
 sandbox.window = sandbox;
 sandbox.globalThis = sandbox;

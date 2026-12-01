@@ -33,7 +33,7 @@ sandbox.window = sandbox; sandbox.globalThis = sandbox;
 
 const outMeta = JSON.parse(fs.readFileSync(path.join(__dirname, '_output.json'), 'utf-8'));
 const html = fs.readFileSync(path.join(ROOT, outMeta.file), 'utf-8');
-sandbox.BANK = JSON.parse(html.match(/const BANK = (.*?);\s*<\/script>/s)[1]);
+sandbox.BUILTIN_BANK = JSON.parse(html.match(/const BUILTIN_BANK = (.*?);\s*<\/script>/s)[1]);
 const ctx = vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(APP, 'utf8'), ctx, { filename: '_app.js' });
 

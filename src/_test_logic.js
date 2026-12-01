@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const outMeta = JSON.parse(fs.readFileSync(path.join(__dirname, 'debug', '_output.json'), 'utf-8'));
 const html = fs.readFileSync(path.join(__dirname, '..', outMeta.file), 'utf-8');
-const m = html.match(/const BANK = (.*?);\s*<\/script>/s);
+const m = html.match(/const BUILTIN_BANK = (.*?);\s*<\/script>/s);
 const BANK = JSON.parse(m[1]);
 function buildPools(){ return BANK.positions.map((_,pi)=>{ const A=[],B=[],C=[];
   BANK.q.forEach((q,qi)=>{ if(!q.p.includes(pi)) return; const ch=BANK.chapters[q.ch];

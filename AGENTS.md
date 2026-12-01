@@ -44,6 +44,16 @@ data/config.xlsx（岗位配置 + 工具元数据，唯一人工编辑入口）
   即时反馈判分）。错题本记录错误次数（只增不减），连对 3 次移入「已掌握」，可强化练习
   高频（≥2 次）错题。练习数据存浏览器 localStorage，不入库。
 
+* **自定义题库**：首页右上角「我的题库」，与岗位无关。导入 Excel 模板即可按章节刷题
+  （模板在浏览器内零依赖生成；按标题文字自动认列；逐行校验答案为空 / 多选不足两项 /
+  答案字母越界 / 题干尾部残留答案字母 / 选项中间空列，坏行列出 Excel 行号且不入库）。
+  题库只存 localStorage（可导出 JSON），不写回 HTML。激活时整体替换为与内置题库同构的
+  `BANK`，刷题与错题本引擎原样复用；模拟考试与生成试卷仍只面向内置题库。
+  错题记录以「题型 + 题干 + 选项」内容键加题干快照存储，加载时按内容键重映射，
+  题库换版不错位；题目被删则标记失效、单独计数并可一键清除。
+  `_app_script.js` 里的 `BANK` 是可变变量，内置题库固定在 `BUILTIN_BANK`；
+  新增模块不要假设 `BANK` 恒等于内置题库。
+
 * **抽签**：独立于岗位的一级功能（首页右上角入口）。导入 Excel 名单（.xlsx，**零依赖本地解析**：
   ZIP 中央目录 + 原生 `DecompressionStream('deflate-raw')` + `DOMParser`，不引入解析库）。
   **零手动配置**：约定第一行是标题行、数据从第 2 行开始，按标题文字自动认列（先认工号，
@@ -132,7 +142,9 @@ node src/_test_logic.js       # 组卷比例测试（6 岗位 × 10 次）
 node src/debug/_sim_test.js   # 考试与刷题流程测试
 python src/debug/_mk_draw_sample.py   # 生成抽签测试数据（draw_sample / draw_badtpl / draw_dup / 抽签测试名单 200 人）
 node src/debug/_draw_test.js          # 抽签功能测试（xlsx 解析/自动识别/工号校验/取整/抽样均匀性/模板闭环，88 项）
-node src/debug/_paper_test.js         # 生成试卷功能测试（组卷口径/无重复/记录导出导入/篡改拦截/打印文档，53 项）
+node src/debug/_paper_test.js         # 生成试卷功能测试（组卷口径/无重复/记录导出导入/篡改拦截/打印文档，71 项）
+node src/debug/_custom_test.js        # 自定义题库测试（模板回读/逐行校验/切库刷题/错题内容键重映射，45 项）
+node src/debug/_custom_test.js --dump-template   # 把模板写到 data/tmp/题目导入模板.xlsx，供 Excel/openpyxl 兼容性检查
 node src/debug/_mk_paper_preview.js   # 生成打印版试卷样例（data/tmp/paper_preview.html，人工预览版式）
 python src/debug/_browser_check.py check      # 生成浏览器自检页，配合 Chrome headless --dump-dom 使用
 python src/debug/_browser_check.py manual     # 同上，改用 50 人人工测试名单验证

@@ -3,6 +3,8 @@ const KEY = 'exam_tool_v1';
 const TYPES = ['单选题','多选题','判断题'];
 const TYPE_SHORT = ['单选','多选','判断'];
 const DEFAULT_TYPES = [40,25,15];   // 题型题量默认口径（单选/多选/判断），模拟考试与生成试卷共用
+let BANK = BUILTIN_BANK;            // 当前生效题库：内置题库，或激活的自定义题库（结构一致）
+let activeCB = null;                // 当前激活的自定义题库原始数据（null = 内置题库）
 let st = load();
 let pools = buildPools();
 let view = 'home';
@@ -311,8 +313,9 @@ function render(){
   else if(view==='wrong') html = vWrong();
   else if(view==='draw') html = vDraw();
   else if(view==='paper') html = vPaper();
+  else if(view==='custom') html = vCustom();
   app.innerHTML = html;
-  app.classList.toggle('wide', (view==='exam' && !exam) || view==='practice' || view==='wrong' || view==='draw' || view==='paper');
+  app.classList.toggle('wide', (view==='exam' && !exam) || view==='practice' || view==='wrong' || view==='draw' || view==='paper' || view==='custom');
   if(view==='exam' && exam) drawExam();
   if(view==='practice' && practice && !practice.done) drawPractice();
   bindGlobal();
@@ -326,9 +329,11 @@ function setMode(m){ st.mode=m; save(); render(); }
 
 /* ================= 首页 ================= */
 function vHome(){
+  if(activeCB) return vCustomHome();
   const tabs = [['exam','模拟考试'],['practice','刷题练习'],['wrong','错题本']].map(t=>
     `<button class="top-tab ${st.mode===t[0]?'on':''}" onclick="setMode('${t[0]}')">${t[1]}</button>`).join('')
-    + `<button class="top-tab tab-far" onclick="paperEnter()">生成试卷</button><button class="top-tab" onclick="dzEnter()">抽签</button>`;
+    + `<button class="top-tab tab-far" onclick="cbEnter()">我的题库</button>`
+    + `<button class="top-tab" onclick="paperEnter()">生成试卷</button><button class="top-tab" onclick="dzEnter()">抽签</button>`;
   const title = {exam:'请选择考试岗位', practice:'选择岗位 · 刷题练习', wrong:'选择岗位 · 错题本'}[st.mode];
   let cards;
   if(st.mode==='wrong'){
@@ -914,12 +919,22 @@ function vExamResult(){
 let practice = null;
 
 function practiceUnits(){
+  if(activeCB){   // 自定义题库：一个章节就是一个练习范围
+    const byCh = BANK.chapters.map(()=>[]);
+    BANK.q.forEach((q,qi)=>{ if(byCh[q.ch]) byCh[q.ch].push(qi); });
+    return BANK.chapters.map((ch,i)=>({id:'ch'+i, tag:'', no:i+1, sub:ch, qs:byCh[i]}))
+      .filter(u=>u.qs.length);
+  }
   const pos = BANK.positions[st.pos], pool = poolFor(st.pos);
   return [
     {id:'A', tag:'A', sub:'所有部门 A 类题合集', qs:pool.A},
     ...pos.b.map((g,i)=>({id:'B'+i, tag:'B', sub:grpText(g), qs:pool.B.filter(qi=>g[0].includes(deptOf(qi)))})),
     ...pos.c.map((g,i)=>({id:'C'+i, tag:'C', sub:grpText(g), qs:pool.C.filter(qi=>g[0].includes(deptOf(qi)))})),
   ];
+}
+function unitAll(on){
+  st.punits = on ? practiceUnits().map(u=>u.id) : [];
+  save(); render();
 }
 function selUnits(){ return st.punits || practiceUnits().map(u=>u.id); }
 function toggleUnit(id){
@@ -977,11 +992,12 @@ function vPractice(){
 function vPracticeSetup(){
   const pos = BANK.positions[st.pos];
   const units = practiceUnits(), sel = selUnits(), tsel = st.ptypes||[true,true,true];
+  const allOn = units.length > 0 && units.every(u=>sel.includes(u.id));
   const unitRows = units.map(u=>`
     <div class="unit-row ${sel.includes(u.id)?'on':''}" onclick="toggleUnit('${u.id}')">
       <span class="u-box">${sel.includes(u.id)?'✓':''}</span>
-      <span class="rp-tag" style="--c:${CLS_INFO[u.tag]}">${u.tag}</span>
-      <span class="u-name">${u.sub}</span>
+      <span class="rp-tag" style="--c:${u.tag?CLS_INFO[u.tag]:'var(--gold)'}">${u.tag||u.no}</span>
+      <span class="u-name">${esc(u.sub)}</span>
       <span class="u-num num">${u.qs.length} 题</span>
     </div>`).join('');
   const segs = TYPES.map((n,t)=>`<button class="seg ${tsel[t]?'on':''}" onclick="togglePType(${t})">${n}</button>`).join('');
@@ -991,16 +1007,16 @@ function vPracticeSetup(){
   return `
   <div class="p-setup card">
     <div class="seal-ring" style="margin:0 auto 6px">练</div>
-    <div class="es-title">刷题练习 · ${pos.name}</div>
-    <div class="es-notice">即时反馈：选择答案立即判断对错并展示解析；答错的题自动记入该岗位错题本，连续答对 ${MASTER_STREAK} 次后移入「已掌握」（历史错次保留）。</div>
-    <div class="es-sec">练习范围</div>
+    <div class="es-title">刷题练习 · ${esc(pos.name)}</div>
+    <div class="es-notice">即时反馈：选择答案立即判断对错并展示解析；答错的题自动记入${activeCB?'这个题库':'该岗位'}的错题本，连续答对 ${MASTER_STREAK} 次后移入「已掌握」（历史错次保留）。</div>
+    <div class="es-sec">练习范围${activeCB?`<button class="btn sm ghost" style="padding:3px 12px;font-size:12px" onclick="unitAll(${allOn?0:1})">${allOn?'全不选':'全选'}</button>`:''}</div>
     <div class="type-panel" style="gap:9px">${unitRows}</div>
     <div class="es-sec">题型</div>
     <div class="seg-row">${segs}</div>
     <div class="es-sec">顺序</div>
     <div class="seg-row">${orderBtns}</div>
     <div class="es-actions">
-      <button class="btn ghost" onclick="go('home')">重新选岗位</button>
+      <button class="btn ghost" onclick="go('home')">${activeCB?'返回题库':'重新选岗位'}</button>
       <button class="btn primary" onclick="startPractice()">开始刷题 ${cnt?`<b class="num">${cnt}</b> 题`:''}</button>
     </div>
   </div>`;
@@ -1102,20 +1118,85 @@ function exitPractice(){
 }
 
 /* ================= 错题本 ================= */
-function wrongP(pi){ return pw[pi] || (pw[pi] = {}); }
-function wrongCount(pi){ return Object.keys(pw[pi]||{}).length; }
-function wrongAct(pi){ return Object.values(pw[pi]||{}).filter(r=>!r.mastered).length; }
-function wrongOK(pi){ return Object.values(pw[pi]||{}).filter(r=>r.mastered).length; }
+/* 记录按「岗位/题库 + 题目内容键」存：内容键 = 题型 + 题干 + 选项（不含答案、解析）。
+   题库换版后旧下标会整体错位，所以加载时按内容键重新指回当前题号；
+   指不回去的留在 'x:内容键' 下并提示「题目已不在题库中」，不静默丢数据。 */
+function qKey(q){
+  const opts = q.t===2 ? '对|错' : (q.o||[]).map(x=>String(x).trim()).join('|');
+  return q.t + '|' + String(q.s||'').trim() + '|' + opts;
+}
+function posKey(pi){ return activeCB ? 'C' + activeCB.id + '#' + pi : String(pi); }
+function wrongP(pi){ const k = posKey(pi); return pw[k] || (pw[k] = {}); }
+function isStaleKey(k){ return k.slice(0,2) === 'x:'; }
+function wrongRecs(pi){
+  const m = pw[posKey(pi)] || {};
+  return Object.keys(m).filter(k=>!isStaleKey(k)).map(k=>m[k]);
+}
+function wrongCount(pi){ return wrongRecs(pi).length; }
+function wrongAct(pi){ return wrongRecs(pi).filter(r=>!r.mastered).length; }
+function wrongOK(pi){ return wrongRecs(pi).filter(r=>r.mastered).length; }
+function wrongStale(pi){ return Object.keys(pw[posKey(pi)]||{}).filter(isStaleKey).length; }
+function wrongClearStale(pi){
+  const m = pw[posKey(pi)];
+  if(!m) return;
+  Object.keys(m).forEach(k=>{ if(isStaleKey(k)) delete m[k]; });
+  pSave(); render();
+}
+/* 把一个桶里的旧记录按内容键重映射到当前题号 */
+function wrongRemapBucket(bucket, bank){
+  const m = pw[bucket];
+  if(!m || typeof m !== 'object') return false;
+  const before = JSON.stringify(m);
+  const map = {};
+  bank.q.forEach((q,qi)=>{ const k = qKey(q); if(map[k]===undefined) map[k] = qi; });
+  const next = {};
+  Object.keys(m).forEach(oldKey=>{
+    const r = m[oldKey];
+    if(!r || typeof r !== 'object') return;
+    let k = r.k || (isStaleKey(oldKey) ? oldKey.slice(2) : '');
+    if(!k && /^\d+$/.test(oldKey) && bank.q[+oldKey]){   // 旧格式：按旧下标补内容键
+      r.k = k = qKey(bank.q[+oldKey]); r.s = bank.q[+oldKey].s;
+    }
+    if(!k) return;
+    const qi = map[k];
+    if(qi !== undefined){
+      r.qi = qi;
+      const prev = next[qi];
+      if(prev){   // 同题多条：保留错误次数高的那份，连对次数取保守值
+        if((r.fails||0) > (prev.fails||0)){ prev.fails = r.fails; prev.ua = r.ua || prev.ua; }
+        prev.streak = Math.min(prev.streak||0, r.streak||0);
+        prev.mastered = !!(prev.mastered && r.mastered);
+      } else next[qi] = r;
+    } else {
+      r.k = k;
+      next['x:'+k] = r;
+    }
+  });
+  pw[bucket] = next;
+  return JSON.stringify(next) !== before;
+}
+function wrongRemapAll(){
+  let changed = false;
+  Object.keys(pw).forEach(bucket=>{
+    if(/^\d+$/.test(bucket) && BUILTIN_BANK.positions[+bucket]) changed = wrongRemapBucket(bucket, BUILTIN_BANK) || changed;
+    else if(activeCB && bucket === 'C' + activeCB.id + '#0') changed = wrongRemapBucket(bucket, BANK) || changed;
+  });
+  if(changed) pSave();
+}
 function recordWrong(pi, qi, ok, ua){
-  const m = wrongP(pi);
+  const m = wrongP(pi), q = qAt(qi);
   if(!ok){
     const r = m[qi] || (m[qi] = {qi, fails:0, streak:0, mastered:false});
+    r.k = qKey(q); r.s = q.s;   // 内容键 + 题干快照，供题库换版后重定位
     r.fails++; r.streak = 0; r.mastered = false;   // 答错：次数只增不减，连对计数清零并拉回待复习
     if(ua) r.ua = ua.slice();   // 保存当时作答（拷贝，防外部引用变更）；不传则不写字段，兼容旧记录
-  } else if(m[qi] && !m[qi].mastered){
+  } else {
     const r = m[qi];
-    r.streak++;
-    if(r.streak >= MASTER_STREAK) r.mastered = true;   // 连对 N 次移入已掌握，历史错次保留
+    if(r && !r.mastered){
+      r.k = qKey(q); r.s = q.s;
+      r.streak++;
+      if(r.streak >= MASTER_STREAK) r.mastered = true;   // 连对 N 次移入已掌握，历史错次保留
+    }
   }
   pSave();
 }
@@ -1132,6 +1213,7 @@ function vWrong(){
     .map(qi=>({qi, fails:m[qi].fails, streak:m[qi].streak, mastered:!!m[qi].mastered, ua:m[qi].ua}));
   const act = recs.filter(r=>!r.mastered), okd = recs.filter(r=>r.mastered);
   const high = act.filter(r=>r.fails>=HIGH_FAILS).length;
+  const stale = wrongStale(st.pos);
   const row = r => {
     const q = BANK.q[r.qi];
     return `<div class="review-row" onclick="toggleReviewP(${r.qi})">
@@ -1156,9 +1238,11 @@ function vWrong(){
     </div>`).join('') || '<div style="padding:18px;text-align:center;color:var(--faint)">暂无已掌握题目</div>';
   return `
   <div class="exam-topbar">
-    <button class="btn ghost" onclick="go('home')">← 返回选岗</button>
+    <button class="btn ghost" onclick="go('home')">${activeCB?'← 返回题库':'← 返回选岗'}</button>
     <div class="et-info"><span class="exam-pos">${pos.name} · 错题本</span></div>
   </div>
+  ${stale?`<div class="dz-warn" style="margin:0 0 16px">有 <b>${stale}</b> 条记录对应的题目已不在当前题库（题库换版或重新导入）。它们不计入下面的统计，也不会被复习到。
+    <button class="btn sm ghost" style="margin-left:10px" onclick="wrongClearStale(${st.pos})">清除这些记录</button></div>`:''}
   <div class="grid c3" style="margin-bottom:16px">
     <div class="card p-setup" style="padding:20px">
       <div class="panel-title">待复习</div>
@@ -1380,11 +1464,19 @@ async function dzUnzip(buf, want){
   const stop = Math.max(0, u8.length - 66000);
   for(let i = u8.length - 22; i >= stop; i--){ if(dv.getUint32(i, true) === 0x06054b50){ eocd = i; break; } }
   if(eocd < 0) throw new Error('不是有效的 xlsx 文件');
+  // ZIP64 / 分卷：条目数、目录大小、目录偏移任一溢出即为 ZIP64，普通 xlsx 不会这样
+  if(dv.getUint16(eocd + 10, true) === 0xFFFF || dv.getUint32(eocd + 12, true) === 0xFFFFFFFF
+    || dv.getUint32(eocd + 16, true) === 0xFFFFFFFF)
+    throw new Error('该文件是 ZIP64 或分卷压缩格式，请在 Excel/WPS 里「另存为」普通 .xlsx 后再导入');
   const cnt = dv.getUint16(eocd + 10, true);
   let off = dv.getUint32(eocd + 16, true);
   const out = {};
   for(let i=0;i<cnt;i++){
     if(off + 46 > u8.length || dv.getUint32(off, true) !== 0x02014b50) throw new Error('xlsx 压缩包头损坏');
+    const flag = dv.getUint16(off + 8, true);
+    if(flag & 1) throw new Error('该文件已加密，请先在 Excel/WPS 里去掉密码并另存为 .xlsx');
+    const usize = dv.getUint32(off + 24, true);
+    if(usize > 64 * 1024 * 1024) throw new Error('xlsx 内部条目异常（超过 64MB），不像是正常的题目表格');
     const method = dv.getUint16(off + 10, true);
     const csize  = dv.getUint32(off + 20, true);
     const fnLen  = dv.getUint16(off + 28, true);
@@ -1397,7 +1489,7 @@ async function dzUnzip(buf, want){
     if(lho + 30 > u8.length) throw new Error('xlsx 压缩包头越界');
     const lFn = dv.getUint16(lho + 26, true), lEx = dv.getUint16(lho + 28, true);
     const ds = lho + 30 + lFn + lEx;
-    out[name] = {method, raw: u8.subarray(ds, Math.min(ds + csize, u8.length))};
+    out[name] = {method, raw: u8.subarray(ds, Math.min(ds + csize, u8.length)), usize: usize};
   }
   for(const k in out){
     const it = out[k];
@@ -1405,7 +1497,10 @@ async function dzUnzip(buf, want){
     else if(it.method === 8){
       if(!it.raw.length){ out[k] = ''; continue; }
       const st = new Blob([it.raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-      out[k] = await new Response(st).text();
+      const buf = await new Response(st).arrayBuffer();
+      // 解压后长度必须与目录登记一致，防止压缩炸弹/损坏条目
+      if(it.usize && buf.byteLength > it.usize) throw new Error('xlsx 解压后长度异常，文件可能已损坏');
+      out[k] = dec.decode(buf);
     }
     else { throw new Error('xlsx 使用了不支持的压缩方式'); }
   }
@@ -1420,6 +1515,8 @@ function dzXml(s, what){
 function dzShared(xml){
   const out = [];
   if(!xml) return out;
+  // 注音（rPh）也会带 <t>，直接拼接会把拼音混进单元格文字；先整段剔除
+  xml = xml.replace(/<rPh\b[\s\S]*?<\/rPh>/g, '');
   const doc = dzXml(xml, 'sharedStrings');
   Array.prototype.forEach.call(doc.getElementsByTagName('si'), si=>{
     let t = '';
@@ -1433,9 +1530,11 @@ function dzSheet(xml, shared){
   Array.prototype.forEach.call(doc.getElementsByTagName('row'), (r, idx)=>{
     const ri = (+r.getAttribute('r') || idx + 1) - 1;
     const cells = [];
+    let nextCi = 0;   // 单元格缺 r 属性时按出现顺序顺延，避免整列丢弃
     Array.prototype.forEach.call(r.getElementsByTagName('c'), c=>{
-      const ci = dzColIdx(c.getAttribute('r') || '');
-      if(ci < 0) return;
+      let ci = dzColIdx(c.getAttribute('r') || '');
+      if(ci < 0) ci = nextCi;
+      nextCi = ci + 1;
       const t = c.getAttribute('t') || 'n';
       let v = '';
       if(t === 'inlineStr'){
@@ -2428,6 +2527,485 @@ function vPaperDone(){
   </div>`;
 }
 
+/* ================= 自定义题库：导入 Excel 就能刷 =================
+   题库只存本机浏览器（localStorage），不写回 HTML、不上传服务器；可导出 JSON 备份。
+   导入沿用抽签的零依赖 xlsx 读取，并逐行做与母题库同口径的质量校验：
+   答案为空 / 多选不足两个字母 / 答案字母越界 / 题干尾部残留答案字母 / 选项中间空列，
+   有问题的行会列出来而不是静默入库。 */
+const CBKEY = 'exam_tool_custom_banks_v1';
+const CB_LETTERS = 'ABCDEFGH';
+const CB_TYPE_MAP = {'单选题':0,'单选':0,'单项选择题':0,'多选题':1,'多选':1,'多项选择题':1,'不定项选择题':1,'判断题':2,'判断':2,'是非题':2};
+const CB_TRUE = ['对','是','正确','√','✓','T','TRUE','Y','YES','1'];
+const CB_FALSE = ['错','否','错误','×','✗','F','FALSE','N','NO','0','X'];
+const CB_HEAD = {
+  type:/^(题型|类型|题目类型|试题类型)$/,
+  chap:/(章节|分类|科目|模块|知识点|类别)/,
+  stem:/(题干|题目|问题|试题内容|试题)$/,
+  ans:/(正确答案|答案|参考答案)/,
+  exp:/(解析|说明|备注)/,
+};
+const CB_ERR_MAX = 30;
+let cb = cbLoad();
+let cbImp = null;      // 导入预览态 {fname, sheets, si, name, parsed}
+
+function cbLoad(){
+  let d = null;
+  try{ d = JSON.parse(localStorage.getItem(CBKEY)); }catch(e){}
+  const out = {banks:[], cur:null};
+  if(d && Array.isArray(d.banks)) out.banks = d.banks.filter(b=>b && b.id && Array.isArray(b.q) && Array.isArray(b.chapters));
+  if(d && typeof d.cur === 'string') out.cur = d.cur;
+  return out;
+}
+/* 写入本地存储：空间不足时不静默失败，返回 false 交给调用方提示 */
+function cbStore(next){
+  try{ localStorage.setItem(CBKEY, JSON.stringify(next)); }
+  catch(e){ return false; }
+  cb = next;
+  return true;
+}
+function cbFind(id){ return cb.banks.find(b=>b.id === id) || null; }
+function cbNextId(){ return 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2,6); }
+function cbDay(t){
+  const d = new Date(t), p = x=>String(x).padStart(2,'0');
+  return d.getFullYear() + '-' + p(d.getMonth()+1) + '-' + p(d.getDate());
+}
+/* 自定义题库 -> 与内置 BANK 同构，刷题/错题本引擎原样复用 */
+function cbAsBank(b){
+  return {
+    v:2,
+    positions:[{name:b.name, ratio:[0,0,0], b:[], c:[]}],
+    chapters:b.chapters,
+    q:b.q.map(q=>({t:q.t, s:q.s, o:q.o, a:q.a, n:q.n || '', ch:q.ch, p:[0]})),
+    meta:{},
+  };
+}
+function cbApply(reset){
+  BANK = activeCB ? cbAsBank(activeCB) : BUILTIN_BANK;
+  pools = buildPools();
+  if(reset){
+    st.pos = 0; st.rule = null; st.punits = null; st.ptypes = null; save();
+    practice = null; exam = null;   // 换题库时丢弃上一套的答题会话，避免题号串库
+  }
+  wrongRemapAll();   // 题库换版后按内容键把旧错题记录指回新题号
+}
+function cbActivate(id){
+  const b = cbFind(id);
+  if(!b) return false;
+  activeCB = b;
+  cbStore({banks:cb.banks, cur:id});
+  cbApply(true);
+  return true;
+}
+function cbDeactivate(){
+  activeCB = null;
+  cbStore({banks:cb.banks, cur:null});
+  cbApply(true);
+}
+function cbBoot(){
+  activeCB = cb.cur ? cbFind(cb.cur) : null;
+  if(cb.cur && !activeCB) cb.cur = null;
+  cbApply(false);
+}
+
+/* ---- 表头与逐行解析 ---- */
+function cbNormHead(v){
+  return String(v == null ? '' : v).replace(/[\s\u3000*]/g, '').replace(/[（(].*?[）)]/g, '');
+}
+function cbClean(s){
+  let v = String(s == null ? '' : s).replace(/[\u00a0\u3000]/g, ' ').trim();
+  v = v.replace(/^\d+\s*[.、．)）]\s*/, '');        // 去掉题号前缀
+  v = v.replace(/[（(]\s*[）)]/g, '（）');           // 空括号统一全角
+  return v.replace(/\s+/g, ' ').trim();
+}
+function cbTypeOf(v){
+  const t = cbNormHead(v);
+  if(!t) return null;
+  return CB_TYPE_MAP[t] === undefined ? null : CB_TYPE_MAP[t];
+}
+/* 在前 3 行里找标题行：同一行同时认得出「题干」和「答案」列才算 */
+function cbCols(rows){
+  for(let r=0; r<Math.min(3, rows.length); r++){
+    const t = rows[r] || [], cols = {opts:{}};
+    for(let c=0; c<t.length; c++){
+      const h = cbNormHead(t[c]);
+      if(!h) continue;
+      const om = h.match(/^选项?([A-H])$/i) || h.match(/^([A-H])$/i) || h.match(/^选项([A-H])$/i);
+      if(om){
+        const L = om[1].toUpperCase();
+        if(cols.opts[L] === undefined) cols.opts[L] = c;
+        continue;
+      }
+      if(cols.type === undefined && CB_HEAD.type.test(h)) cols.type = c;
+      else if(cols.chap === undefined && CB_HEAD.chap.test(h)) cols.chap = c;
+      else if(cols.stem === undefined && CB_HEAD.stem.test(h)) cols.stem = c;
+      else if(cols.ans === undefined && CB_HEAD.ans.test(h)) cols.ans = c;
+      else if(cols.exp === undefined && CB_HEAD.exp.test(h)) cols.exp = c;
+    }
+    if(cols.stem !== undefined && cols.ans !== undefined) return {row:r, cols};
+  }
+  return null;
+}
+function cbPickLetters(raw, letters, opts){
+  const ls = String(raw == null ? '' : raw).toUpperCase().replace(/[^A-H]/g, '');
+  const out = [];
+  for(let i=0; i<ls.length; i++){
+    const ch = ls[i];
+    if(letters.indexOf(ch) >= 0 && out.indexOf(ch) < 0) out.push(ch);
+  }
+  if(!out.length && opts){   // 答案直接写了选项文字也认
+    const s = String(raw == null ? '' : raw).trim();
+    const i = opts.findIndex(o=>o && o === s);
+    if(i >= 0 && letters[i]) out.push(letters[i]);
+  }
+  return out.join('');
+}
+function cbJudgeOf(raw, opts){
+  const s = String(raw == null ? '' : raw).trim(), U = s.toUpperCase();
+  if(!s) return '';
+  if(CB_TRUE.indexOf(U) >= 0) return '对';
+  if(CB_FALSE.indexOf(U) >= 0) return '错';
+  const L = U.replace(/[^A-H]/g, '');
+  if(L.length === 1){   // 判断题答案写成 A/B 时，按选项文字判断
+    const i = CB_LETTERS.indexOf(L);
+    if(i >= 0 && opts[i] !== undefined){
+      const o = String(opts[i]).trim().toUpperCase();
+      if(CB_TRUE.indexOf(o) >= 0) return '对';
+      if(CB_FALSE.indexOf(o) >= 0) return '错';
+    }
+  }
+  return '';
+}
+function cbExtract(rows){
+  const res = {qs:[], chapters:[], errs:[], bad:0, dup:0, err:''};
+  const found = cbCols(rows || []);
+  if(!found){
+    res.err = '没有认出标题行。第一行请写上列名：题型 / 章节 / 题干 / 选项A… / 正确答案 / 解析（可直接下载模板）。';
+    return res;
+  }
+  const {row:hr, cols:col} = found;
+  const optLetters = Object.keys(col.opts || {}).sort();   // 模板里实际存在的选项列
+  const chapIdx = {}, seen = {};
+  const fail = (rowNo, msg)=>{
+    res.bad++;
+    if(res.errs.length < CB_ERR_MAX) res.errs.push(`第 ${rowNo} 行：${msg}`);
+  };
+  for(let r=hr+1; r<rows.length; r++){
+    const row = rows[r] || [];
+    const cell = i => (i === undefined || i === null) ? '' : String(row[i] == null ? '' : row[i]).trim();
+    const rawStem = cell(col.stem), rawAns = cell(col.ans), rawType = cell(col.type);
+    if(!rawStem && !rawAns && !rawType) continue;   // 整行空白
+    const rowNo = r + 1;
+    const stem = cbClean(rawStem);
+    if(!stem){ fail(rowNo, '题干为空'); continue; }
+
+    // 选项：按实际存在的字母列取值，去掉尾部空列；中间空列会让答案字母整体错位，直接拦
+    let opts = optLetters.map(L=>cell(col.opts[L]));
+    while(opts.length && !opts[opts.length-1]) opts.pop();
+    const hole = opts.indexOf('');
+    if(hole >= 0){ fail(rowNo, `选项${optLetters[hole]}为空，中间空列会让答案字母错位，请补齐或删掉该列`); continue; }
+    const letters = optLetters.slice(0, opts.length);   // 尾部空列已去掉，答案只能落在这些列上
+
+    let t = cbTypeOf(rawType), ansU = rawAns.toUpperCase();
+    if(t === null){
+      const judgeLike = CB_TRUE.indexOf(ansU) >= 0 || CB_FALSE.indexOf(ansU) >= 0
+        || (opts.length > 0 && opts.length <= 2 && opts.every(o=>CB_TRUE.indexOf(o.toUpperCase()) >= 0 || CB_FALSE.indexOf(o.toUpperCase()) >= 0));
+      if(judgeLike) t = 2;
+      else {
+        const ls = cbPickLetters(rawAns, letters, opts);
+        if(!ls){
+          fail(rowNo, `认不出题型：题型请填「单选题/多选题/判断题」（当前「${rawType||'空'}」），答案「${rawAns||'空'}」也推断不出来`);
+          continue;
+        }
+        t = ls.length >= 2 ? 1 : 0;
+      }
+    }
+
+    let a = '', o = opts;
+    if(t === 2){
+      a = cbJudgeOf(rawAns, opts);
+      if(!a){ fail(rowNo, `判断题答案认不出（${rawAns||'空'}），应填「对」或「错」`); continue; }
+      o = ['对','错'];
+    } else {
+      if(opts.length < 2){ fail(rowNo, '选择题至少要有两个选项（选项A、选项B）'); continue; }
+      if(opts.length > 8){ fail(rowNo, '选项最多支持 A–H 共 8 个'); continue; }
+      const rawLs = rawAns.toUpperCase().replace(/[^A-H]/g, '');
+      const bad = [];
+      for(let i=0;i<rawLs.length;i++) if(letters.indexOf(rawLs[i]) < 0 && bad.indexOf(rawLs[i]) < 0) bad.push(rawLs[i]);
+      if(bad.length){ fail(rowNo, `答案字母 ${bad.join('')} 超出选项范围（本行只有 ${letters.join('、')}）`); continue; }
+      a = cbPickLetters(rawAns, letters, opts);
+      if(!a){ fail(rowNo, `答案为空或认不出（${rawAns||'空'}）`); continue; }
+      if(t === 0 && a.length > 1){ fail(rowNo, `单选题只能有一个答案（${a}），多选题请把题型改成「多选题」`); continue; }
+      if(t === 1 && a.length < 2){ fail(rowNo, `多选题答案不足两个字母（${a}），疑似答案被截断`); continue; }
+    }
+    if(/[A-H]{2,8}\s*[。．.]?\s*$/.test(stem)){ fail(rowNo, '题干尾部残留答案字母，疑似把答案写进了题干'); continue; }
+
+    const key = (t === 2 ? '2|' : t + '|') + stem + '|' + o.join('|');
+    if(seen[key]){ res.dup++; continue; }
+    seen[key] = 1;
+    const chap = cell(col.chap) || '未分类';
+    if(chapIdx[chap] === undefined){ chapIdx[chap] = res.chapters.length; res.chapters.push(chap); }
+    res.qs.push({t, s:stem, o, a, n: cell(col.exp), ch: chapIdx[chap]});
+  }
+  return res;
+}
+
+/* ---- 模板下载（零依赖手写 xlsx，与抽签模板同一套 ZIP 实现） ---- */
+function cbSheetXML(rows, widths){
+  const xe = s => String(s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
+  const body = rows.map((r, i)=>`<row r="${i+1}">` + r.map((v, c)=>
+    `<c r="${dzColName(c)}${i+1}" t="inlineStr"><is><t xml:space="preserve">${xe(v)}</t></is></c>`).join('') + '</row>').join('');
+  const cols = widths ? `<cols>${widths.map((w, i)=>
+    `<col min="${i+1}" max="${i+1}" width="${w}" customWidth="1"/>`).join('')}</cols>` : '';
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    + '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+    + cols + '<sheetData>' + body + '</sheetData></worksheet>';
+}
+function cbTemplateBlob(){
+  const H = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+  const qHead = ['题型','章节','题干','选项A','选项B','选项C','选项D','选项E','选项F','正确答案','解析'];
+  const qRows = [qHead,
+    ['单选题','第一章 基础','示例：银行业金融机构应当建立（ ）机制。','风险隔离','独立核算','关联交易','信息披露','','','A',''],
+    ['多选题','第一章 基础','示例：下列属于内部控制要素的有（ ）。','甲','乙','丙','丁','','','ABD','解析可留空'],
+    ['判断题','第二章 规范','示例：相关业务应当于当日入账。（ ）','','','','','','','对',''],
+  ];
+  const helpRows = [
+    ['题目导入模板 · 填写说明'],
+    ['1. 第一行是标题行，不要删改；「题型」「题干」「正确答案」三列必须有。'],
+    ['2. 题型填：单选题 / 多选题 / 判断题。'],
+    ['3. 选择题的选项填在「选项A」～「选项H」列，不要跳过中间列。'],
+    ['4. 答案只填字母：单选一个字母，多选连写（如 ABD）；判断题填 对 / 错。'],
+    ['5. 章节可留空，会归入「未分类」；解析可留空。'],
+    ['6. 题干不要写题号前缀（如 1、），空括号统一写成（）即可，程序会自动收拾。'],
+    ['7. 导入前会逐行检查：答案为空、多选不足两个字母、答案字母越界、题干尾部残留答案字母的行会列出来，不会偷偷入库。'],
+  ];
+  const raw = [
+    ['[Content_Types].xml', H + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+      + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+      + '<Default Extension="xml" ContentType="application/xml"/>'
+      + '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+      + '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+      + '<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+      + '</Types>'],
+    ['_rels/.rels', H + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+      + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+      + '</Relationships>'],
+    ['xl/workbook.xml', H + '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+      + ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+      + '<sheets><sheet name="题目" sheetId="1" r:id="rId1"/><sheet name="填写说明" sheetId="2" r:id="rId2"/></sheets></workbook>'],
+    ['xl/_rels/workbook.xml.rels', H + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+      + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+      + '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>'
+      + '</Relationships>'],
+    ['xl/worksheets/sheet1.xml', cbSheetXML(qRows, [10,18,62,18,18,18,18,12,12,12,34])],
+    ['xl/worksheets/sheet2.xml', cbSheetXML(helpRows, [92])],
+  ];
+  const enc = new TextEncoder();
+  return dzZip(raw.map(f=>({name:f[0], data:enc.encode(f[1])})));
+}
+function cbDownloadTemplate(){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(cbTemplateBlob());
+  a.download = '题目导入模板.xlsx';
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
+  dzToast('模板已下载，照着填题目');
+}
+
+/* ---- 导入流程 ---- */
+function cbEnter(){ cbImp = null; go('custom'); }
+function cbPickFile(){
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.xlsx';
+  inp.onchange = async ()=>{
+    const f = inp.files && inp.files[0];
+    if(!f) return;
+    if(!/\.xlsx$/i.test(f.name)){
+      alert('只支持 .xlsx 格式。\n\n如果是 .xls 老格式或 csv，请在 Excel/WPS 里「另存为」.xlsx 再导入。');
+      return;
+    }
+    if(f.size > 20 * 1024 * 1024){ alert('文件超过 20MB，请拆成几个小题库分别导入。'); return; }
+    try{
+      const sheets = await dzReadXlsx(f);
+      cbImp = {fname:f.name, sheets, si:0, name:(f.name.replace(/\.xlsx$/i, '').trim() || '我的题库').slice(0,40), parsed:null};
+      cbAnalyze();
+      render();
+    }catch(e){
+      alert('读取失败：' + ((e && e.message) || e) + '\n\n请确认是标准 .xlsx 文件（不是 .xls，也不是只改了扩展名的 csv）。');
+    }
+  };
+  inp.click();
+}
+function cbAnalyze(){
+  if(!cbImp) return;
+  cbImp.parsed = cbExtract(cbImp.sheets[cbImp.si].rows);
+}
+function cbSetSheet(v){
+  const el = document.getElementById('cbName');
+  if(el) cbImp.name = String(el.value || '').trim() || cbImp.name;
+  cbImp.si = +v; cbAnalyze(); render();
+}
+function cbCancelImport(){ cbImp = null; render(); }
+function cbConfirmImport(){
+  if(!cbImp || !cbImp.parsed) return;
+  const p = cbImp.parsed;
+  const el = document.getElementById('cbName');
+  const name = String((el ? el.value : cbImp.name) || '').trim().slice(0,40) || cbImp.name;
+  if(!p.qs.length){ alert('没有可导入的题目，请检查文件内容。'); return; }
+  const bank = {id:cbNextId(), name, at:Date.now(), chapters:p.chapters, q:p.qs};
+  if(!cbStore({banks:cb.banks.concat([bank]), cur:bank.id})){
+    alert('保存失败：浏览器本地存储空间不足（一般约 5MB）。\n\n可以删掉不用的题库，或把题目拆成几个小题库分别导入。');
+    return;
+  }
+  activeCB = bank;
+  cbApply(true);
+  cbImp = null;
+  go('home');
+  dzToast('已导入 ' + p.qs.length + ' 题');
+}
+function cbStart(id){
+  if(!cbActivate(id)) return;
+  go('practice');
+}
+function cbBackBuiltin(){ cbDeactivate(); go('home'); }
+function cbDel(id){
+  const b = cbFind(id);
+  if(!b) return;
+  if(!confirm(`删除题库「${b.name}」？\n\n题目和它的错题本记录会一起删除，不可恢复。`)) return;
+  cbStore({banks:cb.banks.filter(x=>x.id !== id), cur:cb.cur === id ? null : cb.cur});
+  delete pw['C' + id + '#0'];
+  if(activeCB && activeCB.id === id){ activeCB = null; cbApply(true); }
+  pSave(); render();
+  dzToast('已删除');
+}
+function cbExport(id){
+  const b = cbFind(id);
+  if(!b) return;
+  const data = {v:1, name:b.name, at:b.at, chapters:b.chapters, q:b.q};
+  const blob = new Blob([JSON.stringify(data, null, 1)], {type:'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = (b.name || '题库').replace(/[\\/:*?"<>|]/g, '_') + '_题库.json';
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
+}
+
+/* ---- 视图 ---- */
+function cbCard(b){
+  const n = b.q.length, c = [0,0,0];
+  b.q.forEach(q=>{ c[q.t] = (c[q.t]||0) + 1; });
+  const on = activeCB && activeCB.id === b.id;
+  return `<div class="card dz-card" style="margin-bottom:0">
+    <div class="pc-head">
+      <div class="pc-name">${esc(b.name)}</div>
+      <div class="pc-num">${n}<small>题</small></div>
+    </div>
+    <div class="pc-stats" style="margin-top:12px">
+      <span>单选 <b>${c[0]}</b></span><span>多选 <b>${c[1]}</b></span><span>判断 <b>${c[2]}</b></span>
+      <span>${b.chapters.length}<em>章节</em></span>
+    </div>
+    <div class="dz-row" style="margin-top:14px;justify-content:flex-end">
+      <span class="dz-fname" style="margin-right:auto">${cbDay(b.at)} 导入${on?' · 使用中':''}</span>
+      <button class="btn sm primary" onclick="cbStart('${b.id}')">开始刷题</button>
+      <button class="btn sm ghost" onclick="cbExport('${b.id}')">导出</button>
+      <button class="btn sm danger" onclick="cbDel('${b.id}')">删除</button>
+    </div>
+  </div>`;
+}
+function cbPreviewHTML(qs){
+  return qs.slice(0,4).map((q,i)=>`
+    <div class="cb-q">
+      <div><b>${i+1}．</b>${esc(q.s)}</div>
+      <div class="cb-opts">${q.t===2 ? '判断题 · 对 / 错' : q.o.map((o,j)=>`${CB_LETTERS[j]}．${esc(o)}`).join('　')}</div>
+      <div class="cb-opts">答案：<b>${esc(q.a)}</b>${q.n?`　·　解析：${esc(q.n)}`:''}</div>
+    </div>`).join('');
+}
+function vCustomImport(){
+  const p = cbImp.parsed || {qs:[], chapters:[], errs:[], bad:0, dup:0, err:''};
+  const cnt = [0,0,0];
+  p.qs.forEach(q=>{ cnt[q.t] = (cnt[q.t]||0) + 1; });
+  const shSel = cbImp.sheets.length > 1 ? `
+    <div class="dz-param"><span class="dz-lab">工作表</span>
+      <select class="dz-sel" onchange="cbSetSheet(this.value)">
+        ${cbImp.sheets.map((s,i)=>`<option value="${i}" ${i===cbImp.si?'selected':''}>${esc(s.name)}</option>`).join('')}
+      </select></div>` : '';
+  const more = p.bad > p.errs.length ? `<div>… 另有 ${p.bad - p.errs.length} 行有问题</div>` : '';
+  return `
+  <div class="exam-topbar">
+    <button class="btn ghost" onclick="cbCancelImport()">← 取消导入</button>
+    <div class="et-info"><span class="exam-pos">${esc(cbImp.fname)}</span></div>
+  </div>
+  <div class="sec-title"><span class="diamond"></span><h2>导入预览</h2><small>确认无误后再入库</small></div>
+  <div class="card dz-card">
+    <div class="dz-param"><span class="dz-lab">题库名称</span>
+      <input class="cb-name" id="cbName" maxlength="40" value="${esc(cbImp.name)}"></div>
+    ${shSel}
+    ${p.err ? `<div class="dz-warn"><b>无法导入：</b>${esc(p.err)}</div>` : `
+      <div class="dz-calc">可导入 <b class="num">${p.qs.length}</b> 题
+        　·　章节 <b class="num">${p.chapters.length}</b> 个
+        　·　单选 ${cnt[0]} / 多选 ${cnt[1]} / 判断 ${cnt[2]}
+        ${p.bad?`　·　${p.bad} 行未导入`:''}${p.dup?`　·　去重 ${p.dup} 题`:''}</div>
+      ${p.bad?`<div class="cb-err"><div style="font-weight:700;margin-bottom:6px">以下行没有导入：</div>
+        ${p.errs.map(e=>`<div>${esc(e)}</div>`).join('')}${more}</div>`:''}
+      ${p.qs.length?`<div class="es-sec">题目预览（前 ${Math.min(4, p.qs.length)} 题）</div>${cbPreviewHTML(p.qs)}`:''}
+    `}
+    <div class="es-actions">
+      <button class="btn ghost" onclick="cbCancelImport()">取消</button>
+      <button class="btn primary" ${p.qs.length?'':'disabled'} onclick="cbConfirmImport()">导入 ${p.qs.length} 题</button>
+    </div>
+  </div>`;
+}
+function vCustom(){
+  return `
+  ${cbImp ? '' : `<div class="exam-topbar">
+    <button class="btn ghost" onclick="go('home')">← 返回</button>
+    <div class="et-info"><span class="exam-pos">我的题库</span></div>
+  </div>`}
+  ${cbImp ? vCustomImport() : `
+  <div class="sec-title"><span class="diamond"></span><h2>我的题库</h2><small>导入 Excel 就能刷</small></div>
+  <div class="card dz-card">
+    <div class="dz-file">
+      <div class="dz-fi">把题目按模板整理成 Excel 导入，就能按章节刷题、记错题<br>
+        <b>第一行是标题行</b>，至少要有「题型、题干、正确答案」三列，选项放在「选项A」「选项B」…列</div>
+      <div class="dz-actions">
+        <button class="btn primary" onclick="cbPickFile()">导入 Excel 题库</button>
+        <button class="btn ghost" onclick="cbDownloadTemplate()">下载模板</button>
+      </div>
+    </div>
+    <div class="dz-note">题库只保存在这台电脑的浏览器里，不会上传到任何服务器；换电脑或换浏览器需要重新导入，可用「导出」备份成 JSON。</div>
+  </div>
+  <div class="sec-title"><span class="diamond"></span><h2>已导入</h2><small>${cb.banks.length} 个题库</small></div>
+  ${cb.banks.length
+    ? `<div class="grid c2">${cb.banks.map(cbCard).join('')}</div>`
+    : `<div class="card dz-card"><div class="dz-fi">还没有导入题库。点上面的「导入 Excel 题库」开始，或先下载模板看看格式。</div></div>`}
+  `}`;
+}
+function vCustomHome(){
+  const b = activeCB, n = BANK.q.length, cnt = [0,0,0];
+  BANK.q.forEach(q=>{ cnt[q.t] = (cnt[q.t]||0) + 1; });
+  return `
+  <div class="top-tabs">
+    <button class="top-tab on" onclick="go('practice')">刷题练习</button>
+    <button class="top-tab" onclick="go('wrong')">错题本</button>
+    <button class="top-tab tab-far" onclick="cbEnter()">我的题库</button>
+    <button class="top-tab" onclick="cbBackBuiltin()">切换到内置题库</button>
+  </div>
+  <div class="sec-title"><span class="diamond"></span><h2>${esc(b.name)}</h2><small>自定义题库 · ${n} 题 · ${b.chapters.length} 个章节</small></div>
+  <div class="grid c3">
+    <div class="card pos-card" onclick="go('practice')">
+      <div class="pc-head"><div class="pc-name">刷题练习</div><div class="pc-num">${n}<small>题</small></div></div>
+      <div class="pc-stats"><span>单选 <b>${cnt[0]}</b></span><span>多选 <b>${cnt[1]}</b></span><span>判断 <b>${cnt[2]}</b></span></div>
+    </div>
+    <div class="card pos-card" onclick="go('wrong')">
+      <div class="pc-head"><div class="pc-name">错题本</div><div class="pc-num">${wrongAct(0)}<small>待复习</small></div></div>
+      <div class="pc-stats"><span>累计 <b>${wrongCount(0)}</b><em>题</em></span></div>
+    </div>
+    <div class="card pos-card" onclick="cbEnter()">
+      <div class="pc-head"><div class="pc-name">题库管理</div><div class="pc-num">${cb.banks.length}<small>个</small></div></div>
+      <div class="pc-stats"><span>导入 · 导出 · 删除</span></div>
+    </div>
+  </div>`;
+}
+
 /* ---- 键盘快捷键：仅考试/刷题进行中生效；焦点在输入控件时让位 ---- */
 document.addEventListener('keydown', e=>{
   if(e.ctrlKey || e.metaKey || e.altKey) return;
@@ -2477,5 +3055,6 @@ try{
   }
 }catch(e){}
 
+cbBoot();   // 恢复上次使用的自定义题库，并把错题记录按内容键重映射到当前题库
 render();
 if(view==='exam' && exam) examTimerLoop();
