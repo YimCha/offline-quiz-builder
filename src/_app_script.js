@@ -3,8 +3,11 @@ const KEY = 'exam_tool_v1';
 const TYPES = ['单选题','多选题','判断题'];
 const TYPE_SHORT = ['单选','多选','判断'];
 const DEFAULT_TYPES = [40,25,15];   // 题型题量默认口径（单选/多选/判断），模拟考试与生成试卷共用
+if(!(BUILTIN_BANK.total > 0)) BUILTIN_BANK.total = 80;   // 内置题库满分 80（每题 1 分），口径不变
 let BANK = BUILTIN_BANK;            // 当前生效题库：内置题库，或激活的自定义题库（结构一致）
 let activeCB = null;                // 当前激活的自定义题库原始数据（null = 内置题库）
+/* 当前题库总分：内置 80；自定义题库取配置里的总分。所有合计校验都以此为准，不写死 80 */
+function bankTotal(){ return (BANK && BANK.total > 0) ? BANK.total : 80; }
 let st = load();
 let pools = buildPools();
 let view = 'home';
@@ -279,15 +282,22 @@ function load(){
 }
 function save(){ localStorage.setItem(KEY, JSON.stringify(st)); }
 
-/* ================= 数据：岗位 -> 题库池 ================= */
+/* 章节类别：自定义题库按配置的 A/B/C 归类；内置题库仍按章节名后缀推导 */
+function clsOfCh(ci){
+  const cc = BANK.chCls;
+  if(cc && (cc[ci] === 0 || cc[ci] === 1 || cc[ci] === 2)) return ['A','B','C'][cc[ci]];
+  const ch = BANK.chapters[ci] || '';
+  return ch.endsWith('A类') ? 'A' : (ch.endsWith('B类') ? 'B' : 'C');
+}
+/* 岗位 -> 题库池 */
 function buildPools(){
   return BANK.positions.map((_,pi)=>{
     const A=[],B=[],C=[];
     BANK.q.forEach((q,qi)=>{
       if(!q.p.includes(pi)) return;
-      const ch = BANK.chapters[q.ch];
-      if(ch.endsWith('A类')) A.push(qi);
-      else if(ch.endsWith('B类')) B.push(qi);
+      const cls = clsOfCh(q.ch);
+      if(cls === 'A') A.push(qi);
+      else if(cls === 'B') B.push(qi);
       else C.push(qi);
     });
     return {A,B,C, all:[...A,...B,...C]};
@@ -314,27 +324,36 @@ function render(){
   else if(view==='draw') html = vDraw();
   else if(view==='paper') html = vPaper();
   else if(view==='custom') html = vCustom();
+  else if(view==='cfg') html = vCfg();
   app.innerHTML = html;
-  app.classList.toggle('wide', (view==='exam' && !exam) || view==='practice' || view==='wrong' || view==='draw' || view==='paper' || view==='custom');
+  app.classList.toggle('wide', (view==='exam' && !exam) || view==='practice' || view==='wrong' || view==='draw' || view==='paper' || view==='custom' || view==='cfg');
   if(view==='exam' && exam) drawExam();
   if(view==='practice' && practice && !practice.done) drawPractice();
   bindGlobal();
   updateRecBar();
 }
 function setPos(i){
-  st.pos=i; st.rule=null; st.punits=null; st.ptypes=null; save();
+  st.pos=i; st.rule=null; st.punits=null; st.ptypes=null;
+  if(activeCB){   // 自定义题库：不同岗位可各自配置题型题量，选岗时回到该岗位的默认口径
+    const c = cbCfgNorm(activeCB);
+    st.types = ((c.positions[i] || c.positions[0] || {}).types || DEFAULT_TYPES).slice();
+    st.paperTypes = null; st.paperRule = null;
+  }
+  save();
   go(st.mode==='wrong' ? 'wrong' : (st.mode==='practice' ? 'practice' : 'exam'));
 }
 function setMode(m){ st.mode=m; save(); render(); }
 
 /* ================= 首页 ================= */
 function vHome(){
-  if(activeCB) return vCustomHome();
   const tabs = [['exam','模拟考试'],['practice','刷题练习'],['wrong','错题本']].map(t=>
     `<button class="top-tab ${st.mode===t[0]?'on':''}" onclick="setMode('${t[0]}')">${t[1]}</button>`).join('')
+    + (activeCB?`<button class="top-tab" onclick="cfgEnter('${activeCB.id}')">题库设置</button>`:'')
     + `<button class="top-tab tab-far" onclick="cbEnter()">我的题库</button>`
     + `<button class="top-tab" onclick="paperEnter()">生成试卷</button><button class="top-tab" onclick="dzEnter()">抽签</button>`;
-  const title = {exam:'请选择考试岗位', practice:'选择岗位 · 刷题练习', wrong:'选择岗位 · 错题本'}[st.mode];
+  const title = activeCB
+    ? {exam:'选择岗位 · 模拟考试', practice:'选择岗位 · 刷题练习', wrong:'选择岗位 · 错题本'}[st.mode]
+    : {exam:'请选择考试岗位', practice:'选择岗位 · 刷题练习', wrong:'选择岗位 · 错题本'}[st.mode];
   let cards;
   if(st.mode==='wrong'){
     cards = BANK.positions.map((p,i)=>{
@@ -376,7 +395,7 @@ function vHome(){
   }
   return `
   <div class="top-tabs">${tabs}</div>
-  <div class="sec-title"><span class="diamond"></span><h2>${title}</h2></div>
+  <div class="sec-title"><span class="diamond"></span><h2>${title}</h2>${activeCB?`<small>${esc(activeCB.name)} · 满分 ${bankTotal()} 分</small>`:''}</div>
   <div class="grid c3">${cards}</div>`;
 }
 
@@ -394,12 +413,19 @@ function bindGlobal(){
 
 /* ================= 模拟考试 ================= */
 const OUTER_NOTE = '正式考试满分 100 分＝题库内 80 分＋题库外 20 分。题库外题目本工具无法练习，此处仅模拟题库内 80 分。';
+function examNote(){
+  if(activeCB) return `本卷题目全部来自当前自定义题库，每题 1 分，满分 ${bankTotal()} 分。`;
+  return OUTER_NOTE;
+}
 const CLS_INFO = {A:'#d8a75c', B:'#6aa7dd', C:'#5fc3a2'};
 let exam = null;
 let examLoopId = 0;
 
-function clsOf(qi){ const ch = BANK.chapters[qAt(qi).ch]; return ch.endsWith('A类')?'A':(ch.endsWith('B类')?'B':'C'); }
-function deptOf(qi){ const ch = BANK.chapters[qAt(qi).ch]; return ch.slice(0,-2); }
+function clsOf(qi){ return clsOfCh(qAt(qi).ch); }
+function deptOf(qi){
+  const ch = BANK.chapters[qAt(qi).ch] || '';
+  return BANK.chCls ? ch : ch.slice(0,-2);   // 自定义题库：章节名本身就是分组名
+}
 
 // 把 total 按 weights 比例拆成整数，四舍五入并保证合计=total
 function splitByWeight(total, weights){
@@ -477,7 +503,7 @@ function ruleRowsHTML(pos, rule, p){
       <button class="tp-btn" onclick="adjustNum('${id}',1,'${p}')">+</button>
     </div>`;
   return [
-    row(p+'ruleA', '所有部门 A 类题合集', rule.A, 'A'),
+    row(p+'ruleA', activeCB ? 'A 类题合集' : '所有部门 A 类题合集', rule.A, 'A'),
     ...pos.b.map((g,i)=>row(p+'ruleB'+i, grpText(g), rule.B[i], 'B')),
     ...pos.c.map((g,i)=>row(p+'ruleC'+i, grpText(g), rule.C[i], 'C')),
   ].join('');
@@ -524,13 +550,15 @@ function adjustNum(id, d, p){
   el.value = v;
   onSetupInput(p);
 }
-/* 合计校验：题型题量必须合计 80；规则传 null 时跳过规则校验（多岗位各自默认口径） */
+/* 合计校验：题型题量、抽取规则都必须合计为当前题库总分（内置 80，自定义按配置）；
+   规则传 null 时跳过规则校验（多岗位各自默认口径） */
 function checkSetup(types, rule){
+  const total = bankTotal();
   const tt = types.reduce((a,b)=>a+b,0);
-  if(tt !== 80) return `题型题量合计需为 80 题（当前 ${tt}）`;
+  if(tt !== total) return `题型题量合计需为 ${total} 题（当前 ${tt}）`;
   if(rule){
     const rt = ruleTotalOf(rule);
-    if(rt !== 80) return `抽取规则合计需为 80 题（当前 ${rt}）`;
+    if(rt !== total) return `抽取规则合计需为 ${total} 题（当前 ${rt}）`;
   }
   return '';
 }
@@ -559,8 +587,14 @@ function startExam(){
   const rule = readRuleInputs('', st.pos);
   const err = checkSetup(types, rule);
   if(err){ alert(err); return; }
+  const paperList = genPaper(st.pos, types, rule);
+  const need = types.reduce((a,b)=>a+b,0);
+  if(paperList.length !== need){
+    alert(`题库题量不足：按当前设置应出 ${need} 题，实际只能抽到 ${paperList.length} 题。\n\n请到「题库设置」调整该岗位的题型题量或 A/B/C 题量，或补充题目。`);
+    return;
+  }
   st.types = types; st.rule = rule; syncDur(); save();
-  exam={paper:genPaper(st.pos, types, rule), rule, cur:0, ans:{}, mark:{}, start:Date.now(), dur:st.dur*60, done:false};
+  exam={paper:paperList, rule, cur:0, ans:{}, mark:{}, start:Date.now(), dur:st.dur*60, done:false};
   go('exam');
   examTimerLoop();
 }
@@ -581,11 +615,11 @@ function vExamSetup(){
   <div class="exam-setup card">
     <div class="seal-ring" style="margin:0 auto 6px">卷</div>
     <div class="es-title">模拟考试 · ${pos.name}</div>
-    <div class="es-notice">${OUTER_NOTE}</div>
+    <div class="es-notice">${examNote()}</div>
     <div class="info-card">
       <div class="ic-head">
         <span class="ic-name">${pos.name}</span>
-        <span class="ic-total">共 <b id="icTotal" class="num">${rA+rB+rC}</b> 题 · 满分 <b class="num">80</b> 分</span>
+        <span class="ic-total">共 <b id="icTotal" class="num">${rA+rB+rC}</b> 题 · 满分 <b class="num">${bankTotal()}</b> 分</span>
       </div>
       <div class="ic-grid">
         <div class="ic-cell"><span>限时</span><b id="icDur" class="num">${st.dur}</b> 分钟</div>
@@ -595,7 +629,7 @@ function vExamSetup(){
     </div>
     <div class="setup-toggle" onclick="toggleSetup()">
       <span class="st-t">自定义设置</span>
-      <span class="st-sub">默认按《实施方案》，可调整</span>
+      <span class="st-sub">${activeCB?'默认按题库设置':'默认按《实施方案》'}，可调整</span>
       <span class="st-arrow" id="stArrow">▾</span>
     </div>
     <div id="setupPanel" class="setup-panel" style="display:none">
@@ -644,8 +678,8 @@ function vExamRun(){
       <label class="an-sw" title="选中答案后自动跳到下一题"><input type="checkbox" id="anExam" ${prefs.autoNextExam?'checked':''} onchange="toggleAutoNext('autoNextExam')">自动下一题</label>
       <span class="kbd-hint">A–H 作答 · ←→ 翻题 · M 标记</span>
       <span class="exam-timer" id="examTimer">00:00:00</span>
-      <span class="exam-pos">第 <b class="num">1</b> / 80 题</span>
-      <span class="exam-done">已答 <b class="num">0</b> · 未答 <b class="num">80</b> · 标记 <b class="num">0</b></span>
+      <span class="exam-pos">第 <b class="num">1</b> / ${exam.paper.length} 题</span>
+      <span class="exam-done">已答 <b class="num">0</b> · 未答 <b class="num">${exam.paper.length}</b> · 标记 <b class="num">0</b></span>
     </div>
   </div>
   <div id="examBox"></div>
@@ -919,10 +953,10 @@ function vExamResult(){
 let practice = null;
 
 function practiceUnits(){
-  if(activeCB){   // 自定义题库：一个章节就是一个练习范围
+  if(activeCB){   // 自定义题库：一个章节就是一个练习范围，只取当前岗位可见的章节
     const byCh = BANK.chapters.map(()=>[]);
-    BANK.q.forEach((q,qi)=>{ if(byCh[q.ch]) byCh[q.ch].push(qi); });
-    return BANK.chapters.map((ch,i)=>({id:'ch'+i, tag:'', no:i+1, sub:ch, qs:byCh[i]}))
+    BANK.q.forEach((q,qi)=>{ if(byCh[q.ch] && q.p.includes(st.pos)) byCh[q.ch].push(qi); });
+    return BANK.chapters.map((ch,i)=>({id:'ch'+i, tag:clsOfCh(i), no:i+1, sub:ch, qs:byCh[i]}))
       .filter(u=>u.qs.length);
   }
   const pos = BANK.positions[st.pos], pool = poolFor(st.pos);
@@ -1177,9 +1211,10 @@ function wrongRemapBucket(bucket, bank){
 }
 function wrongRemapAll(){
   let changed = false;
+  const prefix = activeCB ? 'C' + activeCB.id + '#' : '';
   Object.keys(pw).forEach(bucket=>{
     if(/^\d+$/.test(bucket) && BUILTIN_BANK.positions[+bucket]) changed = wrongRemapBucket(bucket, BUILTIN_BANK) || changed;
-    else if(activeCB && bucket === 'C' + activeCB.id + '#0') changed = wrongRemapBucket(bucket, BANK) || changed;
+    else if(activeCB && bucket.indexOf(prefix) === 0) changed = wrongRemapBucket(bucket, BANK) || changed;
   });
   if(changed) pSave();
 }
@@ -2124,7 +2159,15 @@ let paper = null;                    // 本次会话的生成结果 {at, papers:
 function metaTitle(){ return (BANK.meta && (BANK.meta['工具标题'] || BANK.meta.title)) || ''; }
 function paperEnter(){ go('paper'); }
 /* 试卷设置存本机（题型题量全局共用；抽取规则仅在勾选单个岗位时可自定义，记岗位） */
-function paperTypes(){ return st.paperTypes || DEFAULT_TYPES.slice(); }
+function paperTypes(pi){
+  if(Array.isArray(st.paperTypes) && st.paperTypes.reduce((a,b)=>a+b,0) === bankTotal()) return st.paperTypes;
+  if(activeCB){
+    const c = cbCfgNorm(activeCB);
+    const p = c.positions[(pi >= 0 && pi < c.positions.length) ? pi : 0];
+    return ((p || {}).types || DEFAULT_TYPES).slice();
+  }
+  return DEFAULT_TYPES.slice();
+}
 function paperRuleFor(pi){
   return (st.paperRule && st.paperRule.pi === pi) ? st.paperRule.rule : defaultRule(pi);
 }
@@ -2143,7 +2186,7 @@ function paperAnsStr(q){
 }
 /* 组一个岗位的卷子：与模拟考试同一套 genPaper；规则按「勾选单岗位时的自定义，否则方案默认口径」 */
 function paperGenOne(pi){
-  return genPaper(pi, paperTypes(), paperRuleFor(pi));
+  return genPaper(pi, paperTypes(pi), paperRuleFor(pi));
 }
 function paperGenerate(){
   const sel = [...new Set(st.paperSel || [])].sort((a, b)=>a - b).filter(pi=>pi >= 0 && pi < BANK.positions.length);
@@ -2155,7 +2198,14 @@ function paperGenerate(){
   if(err){ alert(err); return; }
   st.paperTypes = types; save();
   if(single >= 0){ st.paperRule = {pi: single, rule}; save(); }
-  paper = { at: new Date(), papers: sel.map(pi=>({pi, list: genPaper(pi, types, single >= 0 ? rule : defaultRule(pi))})) };
+  const papers = sel.map(pi=>({pi, list: genPaper(pi, types, single >= 0 ? rule : defaultRule(pi))}));
+  const need = types.reduce((a,b)=>a+b,0);
+  const short = papers.find(p=>p.list.length !== need);
+  if(short){
+    alert(`题库题量不足：岗位「${BANK.positions[short.pi].name}」按当前设置应出 ${need} 题，实际只能抽到 ${short.list.length} 题。\n\n请到「题库设置」调整该岗位的题型题量或 A/B/C 题量，或补充题目。`);
+    return;
+  }
+  paper = { at: new Date(), papers };
   render();
   paperOpenPrint();
 }
@@ -2450,7 +2500,7 @@ function vPaper(){
 function vPaperSetup(){
   const sel = st.paperSel || [];
   const single = sel.length === 1 ? sel[0] : -1;
-  const types = paperTypes();
+  const types = paperTypes(single);
   const rule = single >= 0 ? paperRuleFor(single) : null;
   SETUP_PANELS['pp'] = {pi: ()=> (st.paperSel || []).length === 1 ? st.paperSel[0] : -1};
   const rows = {
@@ -2481,7 +2531,7 @@ function vPaperSetup(){
   </div>
   <div class="sec-title"><span class="diamond"></span><h2>生成试卷</h2></div>
   <div class="card dz-card">
-    <div class="es-notice" style="margin:0 0 16px">勾选岗位，每个岗位出一套纸质试卷：单选 ${types[0]} 题 + 多选 ${types[1]} 题 + 判断 ${types[2]} 题，每题 1 分共 80 分，与线上模拟考试同一套抽题逻辑，默认按《实施方案》口径，可展开「自定义设置」调整。每套包含<b>空白试卷、答题卡、参考答案</b>三部分，打印时按材料分开取用。</div>
+    <div class="es-notice" style="margin:0 0 16px">勾选岗位，每个岗位出一套纸质试卷：单选 ${types[0]} 题 + 多选 ${types[1]} 题 + 判断 ${types[2]} 题，每题 1 分共 ${bankTotal()} 分，与线上模拟考试同一套抽题逻辑，默认按${activeCB?'题库设置':'《实施方案》'}口径，可展开「自定义设置」调整。每套包含<b>空白试卷、答题卡、参考答案</b>三部分，打印时按材料分开取用。</div>
     <div class="panel-title">选择岗位</div>
     <div class="dz-row" style="margin:10px 0 12px">
       <button class="btn ghost sm" onclick="paperSelAll(true)">全选</button>
@@ -2490,7 +2540,7 @@ function vPaperSetup(){
     <div class="type-panel" style="gap:9px">${posRows}</div>
     <div class="setup-toggle" onclick="togglePanel('ppSetupPanel', 'ppStArrow')">
       <span class="st-t">自定义设置</span>
-      <span class="st-sub">默认按《实施方案》，可调整</span>
+      <span class="st-sub">${activeCB?'默认按题库设置':'默认按《实施方案》'}，可调整</span>
       <span class="st-arrow" id="ppStArrow">▾</span>
     </div>
     <div id="ppSetupPanel" class="setup-panel" style="display:none">
@@ -2569,22 +2619,79 @@ function cbDay(t){
   const d = new Date(t), p = x=>String(x).padStart(2,'0');
   return d.getFullYear() + '-' + p(d.getMonth()+1) + '-' + p(d.getDate());
 }
-/* 自定义题库 -> 与内置 BANK 同构，刷题/错题本引擎原样复用 */
+/* ---- 题库配置：总分 / 岗位（题型题量 + A/B/C 题量）/ 章节归类 ----
+   自定义题库可完全自定义岗位与抽题口径；内置题库没有 cfg，沿用原方案。 */
+function cbCfgNorm(b){
+  const chapters = (b && Array.isArray(b.chapters)) ? b.chapters : [];
+  const raw = (b && b.cfg && typeof b.cfg === 'object') ? b.cfg : {};
+  let total = Math.round(+raw.total);
+  if(!(total > 0)) total = 80;
+  let ps = Array.isArray(raw.positions) ? raw.positions : [];
+  if(!ps.length) ps = [{name:'全部', types:splitByWeight(total, DEFAULT_TYPES), score:[total, 0, 0]}];
+  const positions = ps.map((p, i)=>{
+    const types = [0,1,2].map(k=>{ const v = Math.round(+((p && p.types) || [])[k]); return (isFinite(v) && v > 0) ? v : 0; });
+    const score = [0,1,2].map(k=>{ const v = Math.round(+((p && p.score) || [])[k]); return (isFinite(v) && v > 0) ? v : 0; });
+    return {name:String((p && p.name) || ('岗位' + (i + 1))).trim().slice(0, 40), types, score};
+  });
+  const assigned = Array.isArray(raw.chapters) ? raw.chapters : [];
+  const chCfg = chapters.map((_, i)=>{
+    const c = assigned[i] || {};
+    const cls = (c.cls === 1 || c.cls === 2) ? c.cls : 0;   // 未知类别一律按 A 类
+    let pos = Number.isInteger(c.pos) ? c.pos : -1;
+    if(cls === 0) pos = -1;
+    else if(pos < 0 || pos >= positions.length) pos = 0;
+    return {cls, pos};
+  });
+  return {total, positions, chapters: chCfg};
+}
+/* 自定义题库 -> 与内置 BANK 同构，刷题/错题本/考试/试卷引擎原样复用。
+   A 类章节对所有岗位共享；B/C 类章节只属于配置指定的岗位。 */
 function cbAsBank(b){
+  const cfg = cbCfgNorm(b);
+  const names = Array.isArray(b.chapters) ? b.chapters : [];
+  const positions = cfg.positions.map((p, pi)=>{
+    const bChs = [], cChs = [];
+    cfg.chapters.forEach((c, ci)=>{
+      if(c.pos !== pi) return;
+      if(c.cls === 1) bChs.push(names[ci]);
+      else if(c.cls === 2) cChs.push(names[ci]);
+    });
+    return {
+      name:p.name,
+      ratio:[p.score[0], p.score[1], p.score[2]],
+      b:p.score[1] > 0 ? [[bChs.length ? bChs : ['B类题'], p.score[1]]] : [],
+      c:p.score[2] > 0 ? [[cChs.length ? cChs : ['C类题'], p.score[2]]] : [],
+    };
+  });
+  const q = b.q.map(q=>{
+    const c = cfg.chapters[q.ch] || {cls:0, pos:-1};
+    const p = c.cls === 0 ? cfg.positions.map((_, i)=>i) : [c.pos];
+    return {t:q.t, s:q.s, o:q.o, a:q.a, n:q.n || '', ch:q.ch, p};
+  });
   return {
     v:2,
-    positions:[{name:b.name, ratio:[0,0,0], b:[], c:[]}],
-    chapters:b.chapters,
-    q:b.q.map(q=>({t:q.t, s:q.s, o:q.o, a:q.a, n:q.n || '', ch:q.ch, p:[0]})),
+    total:cfg.total,
+    cfg,
+    chCls:cfg.chapters.map(c=>c.cls),
+    positions, chapters:names, q,
     meta:{},
   };
 }
 function cbApply(reset){
   BANK = activeCB ? cbAsBank(activeCB) : BUILTIN_BANK;
-  if(activeCB) st.pos = 0;   // 自定义题库只有一个“岗位”，旧存档里的岗位下标不能带过来
+  const total = bankTotal();
+  if(!(st.pos >= 0 && st.pos < BANK.positions.length)) st.pos = 0;   // 岗位数变少时归零，避免越界
+  if(!Array.isArray(st.types) || st.types.reduce((a,b)=>a+b,0) !== total){
+    st.types = activeCB ? cbCfgNorm(activeCB).positions[0].types.slice() : DEFAULT_TYPES.slice();
+  }
+  if(Array.isArray(st.paperTypes) && st.paperTypes.reduce((a,b)=>a+b,0) !== total) st.paperTypes = null;
   pools = buildPools();
   if(reset){
-    st.pos = 0; st.rule = null; st.punits = null; st.ptypes = null; save();
+    st.rule = null; st.punits = null; st.ptypes = null; st.paperRule = null;
+    st.paperTypes = null; st.paperSel = null;
+    st.pos = 0;
+    st.types = activeCB ? cbCfgNorm(activeCB).positions[0].types.slice() : DEFAULT_TYPES.slice();
+    save();
     practice = null; exam = null;   // 换题库时丢弃上一套的答题会话，避免题号串库
   }
   wrongRemapAll();   // 题库换版后按内容键把旧错题记录指回新题号
@@ -2855,7 +2962,7 @@ function cbConfirmImport(){
   const el = document.getElementById('cbName');
   const name = String((el ? el.value : cbImp.name) || '').trim().slice(0,40) || cbImp.name;
   if(!p.qs.length){ alert('没有可导入的题目，请检查文件内容。'); return; }
-  const bank = {id:cbNextId(), name, at:Date.now(), chapters:p.chapters, q:p.qs};
+  const bank = {id:cbNextId(), name, at:Date.now(), chapters:p.chapters, q:p.qs, cfg:cbCfgNorm({chapters:p.chapters})};
   if(!cbStore({banks:cb.banks.concat([bank]), cur:bank.id})){
     alert('保存失败：浏览器本地存储空间不足（一般约 5MB）。\n\n可以删掉不用的题库，或把题目拆成几个小题库分别导入。');
     return;
@@ -2876,7 +2983,7 @@ function cbDel(id){
   if(!b) return;
   if(!confirm(`删除题库「${b.name}」？\n\n题目和它的错题本记录会一起删除，不可恢复。`)) return;
   cbStore({banks:cb.banks.filter(x=>x.id !== id), cur:cb.cur === id ? null : cb.cur});
-  delete pw['C' + id + '#0'];
+  Object.keys(pw).forEach(k=>{ if(k.indexOf('C' + id + '#') === 0) delete pw[k]; });   // 该题库所有岗位的错题桶
   if(activeCB && activeCB.id === id){ activeCB = null; cbApply(true); }
   pSave(); render();
   dzToast('已删除');
@@ -2884,7 +2991,7 @@ function cbDel(id){
 function cbExport(id){
   const b = cbFind(id);
   if(!b) return;
-  const data = {v:1, name:b.name, at:b.at, chapters:b.chapters, q:b.q};
+  const data = {v:1, name:b.name, at:b.at, chapters:b.chapters, q:b.q, cfg:cbCfgNorm(b)};
   const blob = new Blob([JSON.stringify(data, null, 1)], {type:'application/json'});
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -2920,10 +3027,12 @@ function cbFromJson(d){
     qs.push({t:q.t, s, o, a, n:String(q.n == null ? '' : q.n), ch});
   });
   if(!qs.length) return null;
+  const chapters = d.chapters.map(x=>String(x));
   return {
     id:cbNextId(),
     name:(String(d.name == null ? '' : d.name).trim() || '导入的题库').slice(0,40),
-    at:Date.now(), chapters:d.chapters.map(x=>String(x)), q:qs,
+    at:Date.now(), chapters, q:qs,
+    cfg:cbCfgNorm({chapters, cfg:d.cfg}),
   };
 }
 function cbImportJson(){
@@ -2972,6 +3081,7 @@ function cbCard(b){
     <div class="dz-row" style="margin-top:14px;justify-content:flex-end">
       <span class="dz-fname" style="margin-right:auto">${cbDay(b.at)} 导入${on?' · 使用中':''}</span>
       <button class="btn sm primary" onclick="cbStart('${b.id}')">开始刷题</button>
+      <button class="btn sm ghost" onclick="cfgEnter('${b.id}')">设置</button>
       <button class="btn sm ghost" onclick="cbExport('${b.id}')">导出</button>
       <button class="btn sm danger" onclick="cbDel('${b.id}')">删除</button>
     </div>
@@ -3040,35 +3150,338 @@ function vCustom(){
     </div>
     <div class="dz-note">题库只保存在这台电脑的浏览器里，不会上传到任何服务器；换电脑或换浏览器需要重新导入，可用「导出」备份成 JSON。</div>
   </div>
+  ${activeCB?`<div class="dz-calc">当前使用：<b>${esc(activeCB.name)}</b> · 满分 ${bankTotal()} 分
+    <button class="btn sm ghost" style="margin-left:auto" onclick="cbBackBuiltin()">切回内置题库</button></div>`:''}
   <div class="sec-title"><span class="diamond"></span><h2>已导入</h2><small>${cb.banks.length} 个题库</small></div>
   ${cb.banks.length
     ? `<div class="grid c2">${cb.banks.map(cbCard).join('')}</div>`
     : `<div class="card dz-card"><div class="dz-fi">还没有导入题库。点上面的「导入 Excel 题库」开始，或先下载模板看看格式。</div></div>`}
   `}`;
 }
-function vCustomHome(){
-  const b = activeCB, n = BANK.q.length, cnt = [0,0,0];
-  BANK.q.forEach(q=>{ cnt[q.t] = (cnt[q.t]||0) + 1; });
+
+/* ================= 题库设置：总分 / 岗位 / 章节归类 =================
+   自定义题库可完全自定义考试口径：总分、岗位、每岗位题型题量与 A/B/C 题量、
+   每个章节属于 A 类（全岗位共享）还是某岗位的 B/C 类。保存时逐项校验，
+   任何合计不等于总分都拒绝保存；配置表可导出/导入（零依赖 xlsx）。 */
+let cfgBankId = null;
+let cfgEdit = null;
+
+function cfgEnter(id){
+  const b = cbFind(id);
+  if(!b) return;
+  cfgBankId = id;
+  cfgEdit = JSON.parse(JSON.stringify(cbCfgNorm(b)));
+  go('cfg');
+}
+function cfgPosOptions(sel){
+  return cfgEdit.positions.map((p,i)=>
+    `<option value="${i}" ${i===sel?'selected':''}>${esc(p.name || ('岗位' + (i+1)))}</option>`).join('');
+}
+/* 从设置界面读回值（结构操作前先读，避免刚输入的内容丢失） */
+function cfgRead(){
+  if(!cfgEdit) return;
+  const t = document.getElementById('cfgTotal');
+  if(t) cfgEdit.total = Math.max(1, Math.round(+t.value) || 0);
+  cfgEdit.positions.forEach((p,i)=>{
+    const nm = document.getElementById('cfgPName'+i);
+    if(nm) p.name = String(nm.value || '').trim();
+    p.types = [0,1,2].map(k=>{
+      const el = document.getElementById('cfgPT'+i+'_'+k);
+      return el ? Math.max(0, Math.round(+el.value) || 0) : p.types[k];
+    });
+    p.score = [0,1,2].map(k=>{
+      const el = document.getElementById('cfgPS'+i+'_'+k);
+      return el ? Math.max(0, Math.round(+el.value) || 0) : p.score[k];
+    });
+  });
+  cfgEdit.chapters.forEach((c,i)=>{
+    const s = document.getElementById('cfgCCls'+i);
+    if(s) c.cls = +s.value;
+    const pe = document.getElementById('cfgCPos'+i);
+    if(pe) c.pos = +pe.value;
+    if(c.cls === 0) c.pos = -1;
+    else if(!(c.pos >= 0 && c.pos < cfgEdit.positions.length)) c.pos = 0;
+  });
+}
+function cfgValidate(cfg, chapters){
+  const errs = [];
+  const total = Math.round(+cfg.total);
+  if(!(total > 0)) errs.push('总分必须是大于 0 的整数');
+  if(!cfg.positions.length) errs.push('至少要有一个岗位');
+  const seen = {};
+  cfg.positions.forEach((p,i)=>{
+    const nm = String(p.name || '').trim();
+    const who = nm || `第 ${i+1} 个岗位`;
+    if(!nm) errs.push(`第 ${i+1} 个岗位名称为空`);
+    else if(seen[nm]) errs.push(`岗位名称「${nm}」重复`);
+    seen[nm] = 1;
+    const ts = p.types.reduce((a,b)=>a+b,0);
+    if(ts !== total) errs.push(`岗位「${who}」题型题量合计 ${ts}，应等于总分 ${total}`);
+    const ss = p.score.reduce((a,b)=>a+b,0);
+    if(ss !== total) errs.push(`岗位「${who}」A/B/C 题量合计 ${ss}，应等于总分 ${total}`);
+  });
+  cfg.chapters.forEach((c,i)=>{
+    const name = chapters[i] || `第 ${i+1} 章`;
+    if(c.cls !== 0 && c.cls !== 1 && c.cls !== 2) errs.push(`章节「${name}」类别无效`);
+    if(c.cls !== 0 && !(c.pos >= 0 && c.pos < cfg.positions.length))
+      errs.push(`章节「${name}」属于 B/C 类，需指定所属岗位`);
+  });
+  return errs;
+}
+function cfgAddPos(){
+  cfgRead();
+  cfgEdit.positions.push({
+    name:'岗位' + (cfgEdit.positions.length + 1),
+    types:splitByWeight(cfgEdit.total, DEFAULT_TYPES),
+    score:[cfgEdit.total, 0, 0],
+  });
+  render();
+}
+function cfgDelPos(i){
+  cfgRead();
+  if(cfgEdit.positions.length <= 1){ alert('至少要保留一个岗位'); return; }
+  if(!confirm(`删除岗位「${cfgEdit.positions[i].name}」？\n\n该岗位下的 B/C 类章节会改为 A 类（所有岗位共享），题目不会删除。确定删除？`)) return;
+  cfgEdit.positions.splice(i,1);
+  cfgEdit.chapters.forEach(c=>{
+    if(c.cls === 0) return;
+    if(c.pos === i){ c.cls = 0; c.pos = -1; }
+    else if(c.pos > i) c.pos--;
+  });
+  render();
+}
+function cfgSetCls(i, v){
+  cfgRead();
+  const c = cfgEdit.chapters[i];
+  c.cls = +v;
+  c.pos = (c.cls === 0) ? -1 : ((c.pos >= 0 && c.pos < cfgEdit.positions.length) ? c.pos : 0);
+  render();
+}
+function cfgSave(){
+  cfgRead();
+  const b = cbFind(cfgBankId);
+  if(!b) return;
+  const errs = cfgValidate(cfgEdit, b.chapters);
+  if(errs.length){
+    alert('设置还不能保存：\n\n' + errs.slice(0,10).join('\n') + (errs.length > 10 ? `\n……共 ${errs.length} 处` : ''));
+    return;
+  }
+  b.cfg = cfgEdit;
+  if(!cbStore({banks:cb.banks, cur:cb.cur})){
+    alert('保存失败：浏览器本地存储空间不足。');
+    return;
+  }
+  if(activeCB && activeCB.id === b.id){
+    cbApply(false);
+    st.rule = null; st.paperRule = null; st.punits = null;
+    st.types = cbCfgNorm(b).positions[0].types.slice();
+    st.paperTypes = null;
+    save();
+  }
+  dzToast('设置已保存');
+  if(activeCB && activeCB.id === b.id) go('home'); else go('custom');
+}
+
+/* ---- 配置表导出 / 导入（手写 xlsx，与组卷记录同一套 ZIP 实现） ---- */
+function cfgExport(){
+  cfgRead();
+  const b = cbFind(cfgBankId);
+  if(!b) return;
+  const setRows = [['项目','值'], ['题库',b.name], ['总分',String(cfgEdit.total)]];
+  const posRows = [['岗位名称','单选题量','多选题量','判断题量','A类题量','B类题量','C类题量']]
+    .concat(cfgEdit.positions.map(p=>[p.name].concat(p.types.map(String), p.score.map(String))));
+  const chRows = [['章节','类别','所属岗位']].concat(b.chapters.map((name,i)=>{
+    const c = cfgEdit.chapters[i] || {cls:0,pos:-1};
+    return [name, ['A类','B类','C类'][c.cls] || 'A类', c.cls === 0 ? '' : ((cfgEdit.positions[c.pos] || {}).name || '')];
+  }));
+  const blob = ppSheetBlob([
+    {name:'设置', rows:setRows, cols:2},
+    {name:'岗位', rows:posRows, cols:7},
+    {name:'章节', rows:chRows, cols:3},
+  ]);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = (b.name || '题库').replace(/[\\/:*?"<>|]/g, '_') + '_配置.xlsx';
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
+  dzToast('配置表已导出');
+}
+function cfgNum(v){
+  const n = Math.round(+String(v == null ? '' : v).replace(/[^\d.-]/g, ''));
+  return (isFinite(n) && n > 0) ? n : 0;
+}
+function cfgHeadCol(head, re){
+  for(let i=0; i<head.length; i++) if(re.test(String(head[i] == null ? '' : head[i]).replace(/\s/g, ''))) return i;
+  return -1;
+}
+function cfgParsePositions(rows, errs){
+  const head = rows[0] || [];
+  const cName = cfgHeadCol(head, /岗位|名称/);
+  const cT0 = cfgHeadCol(head, /单选/), cT1 = cfgHeadCol(head, /多选/), cT2 = cfgHeadCol(head, /判断/);
+  const cA = cfgHeadCol(head, /A类/i), cB = cfgHeadCol(head, /B类/i), cC = cfgHeadCol(head, /C类/i);
+  if(cName < 0 || cT0 < 0 || cT1 < 0 || cT2 < 0 || cA < 0 || cB < 0 || cC < 0){
+    errs.push('「岗位」表头需包含：岗位名称 / 单选题量 / 多选题量 / 判断题量 / A类题量 / B类题量 / C类题量');
+    return null;
+  }
+  const out = [];
+  for(let r=1; r<rows.length; r++){
+    const row = rows[r] || [];
+    const name = String(row[cName] == null ? '' : row[cName]).trim();
+    if(!name) continue;
+    out.push({
+      name:name.slice(0,40),
+      types:[cfgNum(row[cT0]), cfgNum(row[cT1]), cfgNum(row[cT2])],
+      score:[cfgNum(row[cA]), cfgNum(row[cB]), cfgNum(row[cC])],
+    });
+  }
+  if(!out.length) errs.push('「岗位」工作表里没有有效数据行');
+  return out;
+}
+function cfgParseChapters(rows, chapters, positions, errs){
+  const head = rows[0] || [];
+  const cCh = cfgHeadCol(head, /章节|名称/);
+  const cCls = cfgHeadCol(head, /类别|分类/);
+  const cPos = cfgHeadCol(head, /岗位|归属/);
+  if(cCh < 0 || cCls < 0){
+    errs.push('「章节」表头需包含：章节 / 类别（A类/B类/C类）');
+    return null;
+  }
+  const idx = {};
+  chapters.forEach((n,i)=>{ idx[String(n).trim()] = i; });
+  const out = chapters.map(()=>({cls:0, pos:-1}));
+  const posIdx = {};
+  (positions || []).forEach((p,i)=>{ posIdx[String(p.name).trim()] = i; });
+  for(let r=1; r<rows.length; r++){
+    const row = rows[r] || [];
+    const name = String(row[cCh] == null ? '' : row[cCh]).trim();
+    if(!name) continue;
+    const i = idx[name];
+    if(i === undefined){ errs.push(`第 ${r+1} 行：题库里没有章节「${name}」`); continue; }
+    const txt = String(row[cCls] == null ? '' : row[cCls]).toUpperCase();
+    const cls = /C/.test(txt) ? 2 : (/B/.test(txt) ? 1 : 0);
+    let pos = -1;
+    if(cls !== 0){
+      const pn = String((cPos >= 0 ? row[cPos] : '') == null ? '' : (cPos >= 0 ? row[cPos] : '')).trim();
+      if(pn && posIdx[pn] === undefined){ errs.push(`第 ${r+1} 行：岗位「${pn}」不存在`); continue; }
+      pos = pn ? posIdx[pn] : 0;
+    }
+    out[i] = {cls, pos};
+  }
+  return out;
+}
+function cfgImport(){
+  const b = cbFind(cfgBankId);
+  if(!b) return;
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.xlsx';
+  inp.style.display = 'none';
+  document.body.appendChild(inp);
+  inp.onchange = async ()=>{
+    const f = inp.files && inp.files[0];
+    if(inp.parentNode) inp.parentNode.removeChild(inp);
+    if(!f) return;
+    if(!/\.xlsx$/i.test(f.name)){ alert('只支持 .xlsx 格式，请先在 Excel/WPS 里另存为 .xlsx。'); return; }
+    try{
+      const sheets = await dzReadXlsx(f);
+      const shSet = sheets.find(s=>/设置|说明/.test(s.name));
+      const shPos = sheets.find(s=>/岗位/.test(s.name));
+      const shCh = sheets.find(s=>/章节/.test(s.name));
+      if(!shPos && !shCh){ alert('没有找到「岗位」或「章节」工作表，请确认导入的是本工具导出的配置表。'); return; }
+      const errs = [];
+      let total = cfgEdit.total;
+      if(shSet){
+        for(let r=1; r<shSet.rows.length; r++){
+          const row = shSet.rows[r] || [];
+          if(/总分|满分/.test(String(row[0] == null ? '' : row[0]))){
+            const v = cfgNum(row[1]); if(v > 0) total = v;
+            break;
+          }
+        }
+      }
+      const positions = shPos ? cfgParsePositions(shPos.rows, errs) : null;
+      const next = {
+        total,
+        positions: positions || cfgEdit.positions,
+        chapters: cfgEdit.chapters.slice(),
+      };
+      const chCfg = shCh ? cfgParseChapters(shCh.rows, b.chapters, next.positions, errs) : null;
+      if(chCfg) next.chapters = chCfg;
+      if(!errs.length){
+        errs.push(...cfgValidate(next, b.chapters));
+      }
+      if(errs.length){
+        alert('配置表无法导入：\n\n' + errs.slice(0,10).join('\n') + (errs.length > 10 ? `\n……共 ${errs.length} 处` : ''));
+        return;
+      }
+      cfgEdit = next;
+      render();
+      dzToast('配置已导入，检查无误后点「保存设置」');
+    }catch(e){
+      alert('读取失败：' + ((e && e.message) || e) + '\n\n请确认是标准 .xlsx 文件。');
+    }
+  };
+  inp.click();
+}
+
+/* ---- 设置视图 ---- */
+function vCfg(){
+  const b = cbFind(cfgBankId);
+  if(!b || !cfgEdit){
+    return `<div class="exam-topbar"><button class="btn ghost" onclick="cbEnter()">← 返回我的题库</button></div>
+      <div class="card dz-card"><div class="dz-fi">题库不存在或已被删除。</div></div>`;
+  }
+  const cfg = cfgEdit;
+  const posHTML = cfg.positions.map((p,i)=>`
+    <div class="cfg-pos">
+      <div class="cfg-row">
+        <input class="cb-name cfg-name" id="cfgPName${i}" maxlength="40" value="${esc(p.name)}" placeholder="岗位名称">
+        <button class="btn sm danger" onclick="cfgDelPos(${i})">删除岗位</button>
+      </div>
+      <div class="cfg-grid">
+        ${TYPES.map((n,k)=>`<label>${n}<input class="tp-num num" id="cfgPT${i}_${k}" type="number" min="0" value="${p.types[k]}"></label>`).join('')}
+      </div>
+      <div class="cfg-grid">
+        ${['A类题量','B类题量','C类题量'].map((n,k)=>`<label>${n}<input class="tp-num num" id="cfgPS${i}_${k}" type="number" min="0" value="${p.score[k]}"></label>`).join('')}
+      </div>
+    </div>`).join('');
+  const chHTML = b.chapters.map((name,i)=>{
+    const c = cfg.chapters[i] || {cls:0, pos:-1};
+    const clsSel = [['A类',0],['B类',1],['C类',2]].map(v=>`<option value="${v[1]}" ${c.cls===v[1]?'selected':''}>${v[0]}</option>`).join('');
+    return `<div class="cfg-ch">
+      <span class="cfg-ch-name">${esc(name)}</span>
+      <select class="dz-sel" id="cfgCCls${i}" onchange="cfgSetCls(${i},this.value)">${clsSel}</select>
+      ${c.cls===0
+        ? '<span class="cfg-hint">A 类对所有岗位共享</span>'
+        : `<select class="dz-sel" id="cfgCPos${i}">${cfgPosOptions(c.pos)}</select>`}
+    </div>`;
+  }).join('');
   return `
-  <div class="top-tabs">
-    <button class="top-tab on" onclick="go('practice')">刷题练习</button>
-    <button class="top-tab" onclick="go('wrong')">错题本</button>
-    <button class="top-tab tab-far" onclick="cbEnter()">我的题库</button>
-    <button class="top-tab" onclick="cbBackBuiltin()">切换到内置题库</button>
+  <div class="exam-topbar">
+    <button class="btn ghost" onclick="cbEnter()">← 返回我的题库</button>
+    <div class="et-info"><span class="exam-pos">${esc(b.name)} · 题库设置</span></div>
   </div>
-  <div class="sec-title"><span class="diamond"></span><h2>${esc(b.name)}</h2><small>自定义题库 · ${n} 题 · ${b.chapters.length} 个章节</small></div>
-  <div class="grid c3">
-    <div class="card pos-card" onclick="go('practice')">
-      <div class="pc-head"><div class="pc-name">刷题练习</div><div class="pc-num">${n}<small>题</small></div></div>
-      <div class="pc-stats"><span>单选 <b>${cnt[0]}</b></span><span>多选 <b>${cnt[1]}</b></span><span>判断 <b>${cnt[2]}</b></span></div>
+  <div class="sec-title"><span class="diamond"></span><h2>题库设置</h2><small>岗位与抽题口径</small></div>
+  <div class="card dz-card">
+    <div class="dz-param">
+      <span class="dz-lab">总分</span>
+      <input class="tp-num num" id="cfgTotal" type="number" min="1" value="${cfg.total}">
+      <span class="cfg-hint">每题 1 分；每个岗位的题型题量与 A/B/C 题量都必须合计为总分</span>
     </div>
-    <div class="card pos-card" onclick="go('wrong')">
-      <div class="pc-head"><div class="pc-name">错题本</div><div class="pc-num">${wrongAct(0)}<small>待复习</small></div></div>
-      <div class="pc-stats"><span>累计 <b>${wrongCount(0)}</b><em>题</em></span></div>
+    <div class="dz-row" style="margin-bottom:16px">
+      <button class="btn ghost sm" onclick="cfgAddPos()">+ 添加岗位</button>
+      <button class="btn ghost sm" onclick="cfgExport()">导出配置表</button>
+      <button class="btn ghost sm" onclick="cfgImport()">导入配置表</button>
     </div>
-    <div class="card pos-card" onclick="cbEnter()">
-      <div class="pc-head"><div class="pc-name">题库管理</div><div class="pc-num">${cb.banks.length}<small>个</small></div></div>
-      <div class="pc-stats"><span>导入 · 导出 · 删除</span></div>
+
+    <div class="es-sec">岗位</div>
+    ${posHTML || '<div class="dz-note" style="margin:0">还没有岗位，点「添加岗位」。</div>'}
+
+    <div class="es-sec">章节归属</div>
+    <div class="dz-note" style="margin:0 0 12px">A 类章节所有岗位共享；B / C 类章节只进入指定岗位的卷子。练习范围按章节划分，同样只取当前岗位可见的章节。</div>
+    ${chHTML || '<div class="dz-note" style="margin:0">这个题库还没有章节。</div>'}
+
+    <div class="es-actions">
+      <button class="btn ghost" onclick="cbEnter()">取消</button>
+      <button class="btn primary" onclick="cfgSave()">保存设置</button>
     </div>
   </div>`;
 }

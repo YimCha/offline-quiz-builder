@@ -54,6 +54,15 @@ data/config.xlsx（岗位配置 + 工具元数据，唯一人工编辑入口）
   `_app_script.js` 里的 `BANK` 是可变变量，内置题库固定在 `BUILTIN_BANK`；
   新增模块不要假设 `BANK` 恒等于内置题库。
 
+* **自定义题库配置**：题库对象可带 `cfg:{total, positions:[{name,types:[3],score:[A,B,C]}],
+  chapters:[{cls:0|1|2, pos:岗位下标或-1}]}`。`cbCfgNorm()` 补默认值（总分 80、单岗位「全部」、
+  全部章节 A 类）；`cbAsBank()` 把它映射成与内置同构的 `BANK`（A 类章节 `p` 含全部岗位，
+  B/C 只含指定岗位；`BANK.total` 与 `BANK.chCls` 供 `bankTotal()/clsOfCh()` 使用）。
+  设置页 `vCfg()` 与配置表（设置 / 岗位 / 章节三个 sheet）导入导出在 `_app_script.js` 末尾。
+  **合计校验一律用 `bankTotal()`，不得再写死 80**；内置题库也补 `total=80` 以保持口径。
+  题型题量或 A/B/C 题量合计 ≠ 总分、岗位重名、B/C 章节未指定岗位都拒绝保存；
+  组卷可用题量不足时明确提示，不静默少出题。
+
 * **抽签**：独立于岗位的一级功能（首页右上角入口）。导入 Excel 名单（.xlsx，**零依赖本地解析**：
   ZIP 中央目录 + 原生 `DecompressionStream('deflate-raw')` + `DOMParser`，不引入解析库）。
   **零手动配置**：约定第一行是标题行、数据从第 2 行开始，按标题文字自动认列（先认工号，
@@ -75,7 +84,7 @@ data/config.xlsx（岗位配置 + 工具元数据，唯一人工编辑入口）
 
 * **生成试卷**：独立于岗位的一级功能（首页右上角入口，与「抽签」并排）。勾选岗位（多选、
   去重、固定按岗位表顺序出卷），每个岗位出一套纸质试卷：单选 40 + 多选 25 + 判断 15，
-  每题 1 分共 80 分，组卷复用模拟考试的 `genPaper` 与该岗位方案默认口径。
+  每题 1 分共 80 分（自定义题库按配置总分与题量），组卷复用模拟考试的 `genPaper` 与该岗位方案默认口径。
   每套含**空白试卷 / 答题卡 / 参考答案**三段（打印文档按此排序，答案在最后，防止随空白卷误发），
   新窗口打开即可打印或另存 PDF；短选项自动 2/4 列并排，题目块不跨页断裂；
   参考答案只含题号 + 答案，**不含解析**。
@@ -143,7 +152,7 @@ node src/debug/_sim_test.js   # 考试与刷题流程测试
 python src/debug/_mk_draw_sample.py   # 生成抽签测试数据（draw_sample / draw_badtpl / draw_dup / 抽签测试名单 200 人）
 node src/debug/_draw_test.js          # 抽签功能测试（xlsx 解析/自动识别/工号校验/取整/抽样均匀性/模板闭环，88 项）
 node src/debug/_paper_test.js         # 生成试卷功能测试（组卷口径/无重复/记录导出导入/篡改拦截/打印文档，71 项）
-node src/debug/_custom_test.js        # 自定义题库测试（模板回读/逐行校验/切库刷题/错题内容键重映射，45 项）
+node src/debug/_custom_test.js        # 自定义题库测试（模板回读/逐行校验/切库刷题/错题内容键重映射/配置表，76 项）
 node src/debug/_custom_test.js --dump-template   # 把模板写到 data/tmp/题目导入模板.xlsx，供 Excel/openpyxl 兼容性检查
 node src/debug/_mk_paper_preview.js   # 生成打印版试卷样例（data/tmp/paper_preview.html，人工预览版式）
 python src/debug/_browser_check.py check      # 生成浏览器自检页，配合 Chrome headless --dump-dom 使用

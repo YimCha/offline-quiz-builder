@@ -83,11 +83,18 @@ function elStub(id) {
     getAttribute(k) { return (this._attrs || {})[k] ?? null; },
   });
 }
+let lastInput = null, dlName = '';
 const documentStub = {
   getElementById: elStub,
   querySelectorAll: () => [],
   addEventListener() {},
-  createElement() { return elStub('__el' + Math.random()); },
+  createElement(tag) {
+    const e = elStub('__el' + Math.random());
+    e.tagName = tag;
+    if (tag === 'input') lastInput = e;
+    if (tag === 'a') e.click = () => { dlName = e.download || ''; };
+    return e;
+  },
   body: { appendChild() {}, removeChild() {} },
   documentElement: {
     outerHTML: '<html></html>',
@@ -135,10 +142,14 @@ vm.runInContext(fs.readFileSync(APP, 'utf8'), ctx, { filename: '_app_script.js' 
 vm.runInContext(`globalThis.__T = {
   get bank(){ return BANK; }, get active(){ return activeCB; }, get cb(){ return cb; },
   get pw(){ return pw; }, get st(){ return st; }, get view(){ return view; },
-  get practice(){ return practice; },
+  get practice(){ return practice; }, get cfgBank(){ return cfgEdit; },
   setPw(v){ pw = v; }, remap(){ wrongRemapAll(); }, apply(){ cbApply(false); },
   setImp(v){ cbImp = v; },
   units(){ return practiceUnits(); }, list(){ return buildPracticeList(); },
+  cfgNorm(b){ return cbCfgNorm(b); }, asBank(b){ return cbAsBank(b); },
+  validate(c, ch){ return cfgValidate(c, ch); },
+  cfgEnter(id){ cfgEnter(id); }, cfgSave(){ cfgSave(); }, cfgImport(){ cfgImport(); },
+  cfgView(){ return vCfg(); },
 };`, ctx);
 const T = sandbox.__T;
 
@@ -216,7 +227,7 @@ const Q_ROWS = [
   ok(T.view === 'home', '导入后回到题库首页');
   const units = T.units();
   ok(units.length === 2 && units[0].qs.length === 2 && units[1].qs.length === 2, '练习范围按章节拆分', JSON.stringify(units.map(u => u.qs.length)));
-  ok(units.every(u => u.tag === '' && u.no >= 1), '章节单元用序号而不是 A/B/C 标签');
+  ok(units.every(u => u.tag === 'A' && u.no >= 1), '默认章节归类为 A 类');
   ok(T.list().length === 4, '默认全范围 4 题');
   T.st.ptypes = [true, false, false];
   ok(T.list().length === 2, '只看单选时 2 题', T.list().length);
@@ -281,6 +292,81 @@ const Q_ROWS = [
   ok(jb.q[1].ch === 0, '章节下标越界时归到第 0 章');
   ok(ctx.cbFromJson({q: [], chapters: ['a']}) === null, '空题库拒绝恢复');
   ok(ctx.cbFromJson({q: [{t: 0, s: 'x', o: ['甲', '乙'], a: 'C'}], chapters: ['a']}) === null, '答案越界拒绝恢复');
+
+  head('[13] 配置：默认口径与多岗位映射');
+  const cbBank = T.cb.banks[0];
+  ctx.cbActivate(cbBank.id);
+  const dcfg = T.cfgNorm(T.active);
+  ok(dcfg.total === 80 && dcfg.positions.length === 1 && dcfg.positions[0].name === '全部', '未配置的题库按默认口径：总分 80、单岗位「全部」');
+  ok(dcfg.chapters.every(c => c.cls === 0), '默认所有章节为 A 类');
+
+  const mixed = T.asBank({
+    chapters: ['共享', '甲B', '甲C', '乙C'],
+    q: [
+      { t: 0, s: 'q1', o: ['甲', '乙'], a: 'A', ch: 0 },
+      { t: 0, s: 'q2', o: ['甲', '乙'], a: 'A', ch: 1 },
+      { t: 0, s: 'q3', o: ['甲', '乙'], a: 'A', ch: 2 },
+      { t: 0, s: 'q4', o: ['甲', '乙'], a: 'A', ch: 3 },
+    ],
+    cfg: {
+      total: 3,
+      positions: [{ name: '甲', types: [1, 1, 1], score: [1, 1, 1] }, { name: '乙', types: [1, 1, 1], score: [1, 0, 2] }],
+      chapters: [{ cls: 0, pos: -1 }, { cls: 1, pos: 0 }, { cls: 2, pos: 0 }, { cls: 2, pos: 1 }],
+    },
+  });
+  ok(mixed.total === 3 && mixed.positions.length === 2, '配置总分与岗位数生效');
+  ok(mixed.q[0].p.join(',') === '0,1', 'A 类章节对所有岗位共享');
+  ok(mixed.q[1].p.join(',') === '0' && mixed.q[3].p.join(',') === '1', 'B/C 类章节只属于指定岗位');
+  ok(mixed.chCls.join(',') === '0,1,2,2', '章节类别按配置映射');
+  ok(mixed.positions[0].b[0][0].join('/') === '甲B', '岗位甲的 B 类分组取自所属章节');
+  ok(mixed.positions[1].c[0][0].join('/') === '乙C', '岗位乙的 C 类分组取自所属章节');
+
+  head('[14] 合计校验以配置总分为准，不写死 80');
+  const bad1 = T.cfgNorm({ chapters: ['章一'], cfg: { total: 4, positions: [{ name: '全部', types: [2, 1, 1], score: [3, 0, 0] }], chapters: [{ cls: 0, pos: -1 }] } });
+  ok(T.validate(bad1, ['章一']).some(e => e.includes('A/B/C 题量合计 3')), 'A/B/C 合计≠总分被拦截', T.validate(bad1, ['章一']).join('|'));
+  const bad2 = T.cfgNorm({ chapters: ['章一'], cfg: { total: 4, positions: [{ name: '全部', types: [2, 1, 0], score: [4, 0, 0] }], chapters: [{ cls: 0, pos: -1 }] } });
+  ok(T.validate(bad2, ['章一']).some(e => e.includes('题型题量合计 3')), '题型题量合计≠总分被拦截', T.validate(bad2, ['章一']).join('|'));
+
+  head('[15] 保存口径：总分 4 的考试与试卷');
+  ctx.cfgEnter(T.active.id);
+  elStub('cfgPName0').value = '全部';
+  elStub('cfgTotal').value = '4';
+  elStub('cfgPT0_0').value = '2'; elStub('cfgPT0_1').value = '1'; elStub('cfgPT0_2').value = '1';
+  elStub('cfgPS0_0').value = '4'; elStub('cfgPS0_1').value = '0'; elStub('cfgPS0_2').value = '0';
+  const alertsBefore = (sandbox._alerts || []).length;
+  ctx.cfgSave();
+  ok((sandbox._alerts || []).length === alertsBefore, '合法配置保存不报错', (sandbox._alerts || []).slice(-1)[0]);
+  ok(T.active.cfg.total === 4 && T.bank.total === 4, '配置写回题库并重建 BANK', T.bank.total);
+  ok(T.st.types.join(',') === '2,1,1', '考试默认题型题量随配置更新', T.st.types.join(','));
+  ok(ctx.checkSetup([2, 1, 1], { A: 4, B: [], C: [] }) === '', '合计 = 4 通过校验');
+  ok(ctx.checkSetup([2, 1, 0], null).includes('需为 4 题'), '合计≠4 报错且提示总分 4', ctx.checkSetup([2, 1, 0], null));
+  const list4 = ctx.genPaper(0, [2, 1, 1], { A: 4, B: [], C: [] });
+  ok(list4.length === 4 && new Set(list4).size === 4, '按配置组卷 4 题且无重复', list4.length);
+  ok(ctx.vExamSetup().includes('满分 <b class="num">4</b> 分'), '考试设置页满分取配置总分');
+  ok(ctx.vPaperSetup().includes('共 4 分'), '试卷设置页总分取配置总分');
+
+  head('[16] 配置表导出 -> 读回 -> 导入');
+  const origCreate = URL.createObjectURL;
+  let exported = null;
+  URL.createObjectURL = b => { exported = b; return 'blob:cfg'; };
+  ctx.cfgEnter(T.active.id);
+  ctx.cfgExport();
+  URL.createObjectURL = origCreate;
+  ok(/_配置\.xlsx$/.test(dlName), '导出的配置表文件名正确', dlName);
+  ok(exported && typeof exported.arrayBuffer === 'function', '导出配置表是 xlsx Blob');
+  const cfgBlob = ctx.ppSheetBlob([
+    { name: '设置', rows: [['项目', '值'], ['题库', '测试库'], ['总分', '6']], cols: 2 },
+    { name: '岗位', rows: [['岗位名称', '单选题量', '多选题量', '判断题量', 'A类题量', 'B类题量', 'C类题量'], ['全部', '6', '0', '0', '6', '0', '0']], cols: 7 },
+    { name: '章节', rows: [['章节', '类别', '所属岗位'], ['第一章', 'A类', ''], ['第二章', 'B类', '全部']], cols: 3 },
+  ]);
+  ok(typeof cfgBlob.arrayBuffer === 'function', '配置表可生成 xlsx');
+  ctx.cfgEnter(T.active.id);
+  ctx.cfgImport();
+  lastInput.files = [{ name: '配置.xlsx', arrayBuffer: () => cfgBlob.arrayBuffer() }];
+  await lastInput.onchange();
+  ok(T.cfgBank && T.cfgBank.total === 6, '导入后预览配置总分 6', T.cfgBank && T.cfgBank.total);
+  ok(T.cfgBank.chapters[1].cls === 1 && T.cfgBank.chapters[1].pos === 0, '导入后章节类别与岗位归属生效');
+  ok(T.cfgView().includes('id="cfgTotal"') && T.cfgView().includes('value="6"'), '设置页回显导入结果');
 
   console.log('\n----------------------------------------');
   console.log(`通过 ${pass} 项，失败 ${fail} 项`);
