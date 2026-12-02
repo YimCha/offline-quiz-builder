@@ -677,6 +677,26 @@ const wpage2 = vWrong();
 ok(wpage2.includes('学习进度') && wpage2.includes('未学') && wpage2.includes('学习中') && wpage2.includes('已掌握'), '错题本分段展示三态');
 ok(wpage2.includes('今日到期') && wpage2.includes('复习今日到期'), '错题本展示今日到期与复习入口');
 
+// 37) 大题库性能冒烟：5000 题加载、统计与页面渲染
+const bigQs = [];
+for(let i=0;i<5000;i++) bigQs.push({t:0, s:'性能题'+i+'（ ）', o:['甲','乙','丙','丁'], a:'A', n:'', ch:i%5});
+const bigBank = cbFromJson({name:'性能库', chapters:['章一','章二','章三','章四','章五'], q:bigQs});
+const tPerf0 = Date.now();
+cbStore({banks:[bigBank], cur:bigBank.id});
+cbActivate(bigBank.id);
+const tPerf1 = Date.now();
+__h.st().pos = 0;
+const bigStats = learnStats();
+const bigList = buildPracticeList();
+const tPerf2 = Date.now();
+vWrong(); vHome();
+const tPerf3 = Date.now();
+ok(bigBank && poolFor(0).all.length===5000 && bigStats.sum.total===5000 && bigList.length===5000, '5000 题大题库可正常加载与统计');
+ok(tPerf1-tPerf0 < 3000 && tPerf2-tPerf1 < 2000 && tPerf3-tPerf2 < 3000,
+  '大题库加载/统计/切页耗时可控', `加载 ${tPerf1-tPerf0}ms · 统计 ${tPerf2-tPerf1}ms · 渲染 ${tPerf3-tPerf2}ms`);
+console.log(`  [INFO] 5000 题：激活 ${tPerf1-tPerf0}ms · 统计组卷 ${tPerf2-tPerf1}ms · 错题本/首页渲染 ${tPerf3-tPerf2}ms`);
+cbDeactivate();
+
 console.log(fails? `\n存在 ${fails} 个 FAIL`:'\n全部 PASS');
 process.exit(fails?1:0);
 })();

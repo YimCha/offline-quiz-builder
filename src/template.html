@@ -527,6 +527,15 @@ main.wide{max-width:1280px}
 .rv-actions{display:flex;gap:8px;margin-top:12px}
 @media(max-width:760px){.ch-seg{width:90px}.ch-nums{width:78px}.ch-pct{width:46px}}
 
+/* ============ 键盘可访问性 / 减少动态效果 ============ */
+:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.tp-num:focus-visible,.dz-sel:focus-visible,.cb-name:focus-visible,.dz-paste:focus-visible{outline:2px solid var(--gold);outline-offset:1px;border-color:var(--gold)}
+.theme-fab:focus-visible,.btn:focus-visible,.top-tab:focus-visible,.tp-btn:focus-visible,.rtag:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}
+  html{scroll-behavior:auto}
+}
+
 /* 页脚 */
 footer{position:relative;z-index:1;text-align:center;color:var(--faint);font-size:12px;padding:6px 0 24px;letter-spacing:1.5px}
 footer div{margin:2px 0}

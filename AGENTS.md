@@ -113,6 +113,11 @@ data/config.xlsx（岗位配置 + 工具元数据，唯一人工编辑入口）
   选项字母前缀（`A.` `B、` `A `），也不得在题干里写出答案。
   母题库应保持干净，`bank_loader.clean_stem()` 另有一层输出侧归一化兜底。
 
+* **可访问性与健壮性**：所有用户输入的名称（题库/岗位/章节/题干）在 HTML 输出前必须 `esc()`；
+  可点击卡片与选项行支持 Tab 聚焦、Enter/空格操作并带 `role`/`aria-*`；全局 `:focus-visible`
+  有轮廓，`prefers-reduced-motion` 下关闭动画。localStorage 读写一律 try/catch，
+  备份失败不能打断答题；交卷时批量错题记录一次落盘。
+
 * 修改 config.xlsx 后需重跑 `python src/build_bank.py` 使标题/页脚/文件名生效。
 
 * **数据质量闸门**：`bank_loader.py` 的 `_check_questions()` 会直接报错拦截以下情况——

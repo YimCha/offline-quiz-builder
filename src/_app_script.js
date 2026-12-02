@@ -39,7 +39,8 @@ function recInit(){
   return d;
 }
 function pSave(){
-  localStorage.setItem(PKEY, JSON.stringify(pw));   // 冗余备份
+  // localStorage 可能在隐私模式/空间不足时抛异常；内存里的记录仍然有效，不能因为备份失败打断答题
+  try{ localStorage.setItem(PKEY, JSON.stringify(pw)); }catch(e){}
   if(!recDirty){ recDirty = true; clearTimeout(recTimer);
     recTimer = setTimeout(()=>{ recDirty = false; saveRecToFile(); }, 800); }
   updateRecBar();
@@ -67,16 +68,32 @@ function applyTheme(){
 function themeFabInit(){
   if(document.getElementById('themeFab')) return;
   document.body.insertAdjacentHTML('beforeend',
-    `<button class="theme-fab" id="themeFab" title="主题设置" onclick="toggleThemeMenu(event)">${THEME_ICON[themePref()]}</button>`
-    + `<div class="theme-menu" id="themeMenu">`
+    `<button class="theme-fab" id="themeFab" title="主题设置" aria-label="主题设置" aria-haspopup="true" aria-expanded="false" onclick="toggleThemeMenu(event)">${THEME_ICON[themePref()]}</button>`
+    + `<div class="theme-menu" id="themeMenu" role="menu">`
     + ['auto','light','dark'].map(p=>
-      `<button data-t="${p}" onclick="setTheme('${p}')"><span class="ck">${p===themePref()?'✓':''}</span>${THEME_NAME[p]}</button>`).join('')
+      `<button data-t="${p}" role="menuitemradio" aria-checked="${p===themePref()}" onclick="setTheme('${p}')"><span class="ck">${p===themePref()?'✓':''}</span>${THEME_NAME[p]}</button>`).join('')
     + `</div>`);
   document.addEventListener('click', e=>{
     const m = document.getElementById('themeMenu');
     if(m && m.classList.contains('open') && !(e.target.closest && (e.target.closest('#themeMenu')||e.target.closest('#themeFab'))))
       m.classList.remove('open');
   });
+  // 键盘可关闭主题菜单
+  document.addEventListener('keydown', e=>{
+    if(e.key === 'Escape'){
+      const m = document.getElementById('themeMenu');
+      if(m && m.classList.contains('open')) m.classList.remove('open');
+    }
+  });
+  // 「跟随系统」时，系统主题切换要即时生效
+  try{
+    const mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)');
+    if(mq){
+      const on = ()=>{ if(themePref() === 'auto') applyTheme(); };
+      if(mq.addEventListener) mq.addEventListener('change', on);
+      else if(mq.addListener) mq.addListener(on);
+    }
+  }catch(e){}
 }
 function themeFabSync(){
   const f = document.getElementById('themeFab');
@@ -84,19 +101,26 @@ function themeFabSync(){
   document.querySelectorAll('#themeMenu button').forEach(b=>{
     const on = b.dataset.t===themePref();
     b.classList.toggle('on', on);
+    b.setAttribute('aria-checked', on ? 'true' : 'false');
     const ck = b.querySelector('.ck'); if(ck) ck.textContent = on?'✓':'';
   });
 }
 function toggleThemeMenu(e){
   if(e && e.stopPropagation) e.stopPropagation();
   const m = document.getElementById('themeMenu');
-  if(m) m.classList.toggle('open');
+  if(!m) return;
+  const open = !m.classList.contains('open');
+  m.classList.toggle('open', open);
+  const f = document.getElementById('themeFab');
+  if(f) f.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 function setTheme(p){
   try{ localStorage.setItem(THEME_KEY, p); }catch(e){}
   applyTheme(); themeFabSync();
   const m = document.getElementById('themeMenu');
   if(m) m.classList.remove('open');
+  const f = document.getElementById('themeFab');
+  if(f) f.setAttribute('aria-expanded', 'false');
 }
 
 /* ---- 答题偏好（选后自动下一题），存 localStorage ---- */
@@ -263,8 +287,10 @@ function recBarHTML(){
   return `<span>当前浏览器不支持写回文件</span>${common}`;
 }
 function clearRec(){
-  if(!confirm('将清空全部岗位的刷题记录（错误次数、掌握状态等），并写回本文件，不可恢复。确定清空？')) return;
+  if(!confirm('将清空全部岗位的刷题记录（错误次数、掌握状态、学习进度等），并写回本文件，不可恢复。确定清空？')) return;
   pw = {};
+  practice = null;
+  clearPracticeSession();
   pSave();
   render();
 }
@@ -280,11 +306,16 @@ window.addEventListener('beforeunload', e=>{
 });
 
 function load(){
-  try{ const d = JSON.parse(localStorage.getItem(KEY));
-    return Object.assign({pos:0, types:DEFAULT_TYPES.slice(), rule:null, dur:60, mode:'exam'}, d);
+  try{
+    const d = JSON.parse(localStorage.getItem(KEY));
+    const o = Object.assign({pos:0, types:DEFAULT_TYPES.slice(), rule:null, dur:60, mode:'exam'}, d);
+    if(['exam','practice','wrong'].indexOf(o.mode) < 0) o.mode = 'exam';   // 存档损坏时回到可用默认值
+    if(!(o.dur > 0)) o.dur = 60;
+    if(!Array.isArray(o.types)) o.types = DEFAULT_TYPES.slice();
+    return o;
   }catch(e){ return {pos:0, types:DEFAULT_TYPES.slice(), rule:null, dur:60, mode:'exam'}; }
 }
-function save(){ localStorage.setItem(KEY, JSON.stringify(st)); }
+function save(){ try{ localStorage.setItem(KEY, JSON.stringify(st)); }catch(e){} }
 
 /* 章节类别：自定义题库按配置的 A/B/C 归类；内置题库仍按章节名后缀推导 */
 function clsOfCh(ci){
@@ -363,9 +394,9 @@ function vHome(){
     cards = BANK.positions.map((p,i)=>{
       const n = wrongCount(i), act = wrongAct(i), ok = wrongOK(i);
       return `
-      <div class="card pos-card ${i===st.pos?'on':''}" onclick="setPos(${i})">
+      <div class="card pos-card ${i===st.pos?'on':''}" role="button" tabindex="0" aria-pressed="${i===st.pos}" onclick="setPos(${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}">
         <div class="pc-head"><div class="pc-check">✓</div>
-          <div class="pc-name">${p.name}</div>
+          <div class="pc-name">${esc(p.name)}</div>
           <div class="pc-num">${n}<small>错题</small></div></div>
         <div class="pc-stats"><span>待复习 <b class="num">${act}</b><em>题</em></span>
           <span>已掌握 <b class="num">${ok}</b><em>题</em></span></div>
@@ -378,10 +409,10 @@ function vHome(){
       const tot = cls.A+cls.B+cls.C;
       const w = tot ? {A:cls.A/tot*100, B:cls.B/tot*100, C:cls.C/tot*100} : {A:0,B:0,C:0};
       return `
-      <div class="card pos-card ${i===st.pos?'on':''}" onclick="setPos(${i})">
+      <div class="card pos-card ${i===st.pos?'on':''}" role="button" tabindex="0" aria-pressed="${i===st.pos}" onclick="setPos(${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}">
         <div class="pc-head">
           <div class="pc-check">✓</div>
-          <div class="pc-name">${p.name}</div>
+          <div class="pc-name">${esc(p.name)}</div>
           <div class="pc-num">${tot}<small>题</small></div>
         </div>
         <div class="bar3">
@@ -502,9 +533,9 @@ function ruleRowsHTML(pos, rule, p){
     <div class="tp-row">
       ${c?`<span class="rp-tag" style="--c:${CLS_INFO[c]}">${c}</span>`:''}
       <span class="tp-name">${name}</span>
-      <button class="tp-btn" onclick="adjustNum('${id}',-1,'${p}')">−</button>
-      <input class="tp-num num" id="${id}" type="number" value="${val}" min="0" oninput="onSetupInput('${p}')">
-      <button class="tp-btn" onclick="adjustNum('${id}',1,'${p}')">+</button>
+      <button class="tp-btn" aria-label="减少${name}题量" onclick="adjustNum('${id}',-1,'${p}')">−</button>
+      <input class="tp-num num" id="${id}" type="number" aria-label="${name}题量" value="${val}" min="0" oninput="onSetupInput('${p}')">
+      <button class="tp-btn" aria-label="增加${name}题量" onclick="adjustNum('${id}',1,'${p}')">+</button>
     </div>`;
   return [
     row(p+'ruleA', activeCB ? 'A 类题合集' : '所有部门 A 类题合集', rule.A, 'A'),
@@ -517,9 +548,9 @@ function typeRowsHTML(types, p){
   return TYPES.map((n,t)=>`
     <div class="tp-row">
       <span class="tp-name">${n}</span>
-      <button class="tp-btn" onclick="adjustNum('${p}tp${t}',-1,'${p}')">−</button>
-      <input class="tp-num num" id="${p}tp${t}" type="number" value="${types[t]}" min="0" oninput="onSetupInput('${p}')">
-      <button class="tp-btn" onclick="adjustNum('${p}tp${t}',1,'${p}')">+</button>
+      <button class="tp-btn" aria-label="减少${n}题量" onclick="adjustNum('${p}tp${t}',-1,'${p}')">−</button>
+      <input class="tp-num num" id="${p}tp${t}" type="number" aria-label="${n}题量" value="${types[t]}" min="0" oninput="onSetupInput('${p}')">
+      <button class="tp-btn" aria-label="增加${n}题量" onclick="adjustNum('${p}tp${t}',1,'${p}')">+</button>
     </div>`).join('');
 }
 function readTypeInputs(p){ return [0,1,2].map(i=>numVal(document.getElementById(p+'tp'+i))); }
@@ -618,11 +649,11 @@ function vExamSetup(){
   return `
   <div class="exam-setup card">
     <div class="seal-ring" style="margin:0 auto 6px">卷</div>
-    <div class="es-title">模拟考试 · ${pos.name}</div>
+    <div class="es-title">模拟考试 · ${esc(pos.name)}</div>
     <div class="es-notice">${examNote()}</div>
     <div class="info-card">
       <div class="ic-head">
-        <span class="ic-name">${pos.name}</span>
+        <span class="ic-name">${esc(pos.name)}</span>
         <span class="ic-total">共 <b id="icTotal" class="num">${rA+rB+rC}</b> 题 · 满分 <b class="num">${bankTotal()}</b> 分</span>
       </div>
       <div class="ic-grid">
@@ -840,7 +871,7 @@ function submitExam(auto){
     if(ok){
       score++; stt[cls].g++; tst[q.t].g++;
     }
-    else if(ua.length){ recordWrong(st.pos, qi, false, ua); }
+    else if(ua.length){ recordWrong(st.pos, qi, false, ua, true); }   // 批量答题，交卷时统一落盘
     if(ua.length) recordProg(qi, ok, true);   // 作答过的题计入学习进度（未答仍算未学）
   });
   const full = exam.paper.length, pctv = full ? Math.round(score / full * 100) : 0;
@@ -924,7 +955,7 @@ function vExamResult(){
     return `<div class="review-row ${ok?'ok':'no'}" onclick="toggleReview(${i})">
       <span class="rv-ic">${ok?'✓':'✕'}</span>
       <span class="rv-n num">${i+1}</span>
-      <span class="rv-chap">${BANK.chapters[q.ch]}</span>
+      <span class="rv-chap">${esc(BANK.chapters[q.ch])}</span>
       <span class="rv-stem">${esc(q.s)}</span>
       <span class="rv-meta num">${ua.join('')||'未答'}</span>
       <div class="rv-detail" id="rv-${i}">${reviewDetail(qi)}</div>
@@ -950,7 +981,7 @@ function vExamResult(){
       : '首次完成该岗位模拟考试，暂无同模式对比'}</div>
     <div class="rv-meta-row">
       <span>用时 ${fmtTime(exam.used)}</span><span>共 ${exam.paper.length} 题</span>
-      <span>${BANK.positions[st.pos].name}</span>
+      <span>${esc(BANK.positions[st.pos].name)}</span>
     </div>
     <div class="es-actions" style="margin-top:16px">
       <button class="btn primary" onclick="exam=null;go('exam')">再来一次</button>
@@ -1197,7 +1228,7 @@ function vPracticeSetup(){
   const units = practiceUnits(), sel = selUnits(), tsel = st.ptypes||[true,true,true];
   const allOn = units.length > 0 && units.every(u=>sel.includes(u.id));
   const unitRows = units.map(u=>`
-    <div class="unit-row ${sel.includes(u.id)?'on':''}" onclick="toggleUnit('${u.id}')">
+    <div class="unit-row ${sel.includes(u.id)?'on':''}" role="checkbox" tabindex="0" aria-checked="${sel.includes(u.id)}" onclick="toggleUnit('${u.id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}">
       <span class="u-box">${sel.includes(u.id)?'✓':''}</span>
       <span class="rp-tag" style="--c:${u.tag?CLS_INFO[u.tag]:'var(--gold)'}">${u.tag||u.no}</span>
       <span class="u-name">${esc(u.sub)}</span>
@@ -1274,9 +1305,10 @@ function finishPractice(){
   if(!peekOnly && practice.total){
     const pctv = Math.round(ok / practice.total * 100);
     const prev = histGet('practice');
+    const sameMode = practice.src === 'normal';   // 只把常规刷题计入「同模式」，避免 1 题的复习/重做拉低基线
     practice.pct = pctv;
-    practice.prev = (practice.src !== 'redo' && prev && prev.at) ? prev : null;
-    if(practice.src !== 'redo') histPut('practice', {at:Date.now(), ok, full:practice.total, pct:pctv});
+    practice.prev = (sameMode && prev && prev.at) ? prev : null;
+    if(sameMode) histPut('practice', {at:Date.now(), ok, full:practice.total, pct:pctv});
     pSave();
   }
   clearPracticeSession();
@@ -1362,7 +1394,8 @@ function wrongP(pi){ const k = posKey(pi); return pw[k] || (pw[k] = {}); }
 function isStaleKey(k){ return k.slice(0,2) === 'x:'; }
 function wrongRecs(pi){
   const m = pw[posKey(pi)] || {};
-  return Object.keys(m).filter(k=>!isStaleKey(k)).map(k=>m[k]);
+  return Object.keys(m).filter(k=>!isStaleKey(k)).map(k=>m[k])
+    .filter(r=>r && Number.isInteger(r.qi) && r.qi >= 0 && r.qi < BANK.q.length && BANK.q[r.qi]);
 }
 function wrongCount(pi){ return wrongRecs(pi).length; }
 function wrongAct(pi){ return wrongRecs(pi).filter(r=>!r.mastered).length; }
@@ -1416,7 +1449,7 @@ function wrongRemapAll(){
   });
   if(changed) pSave();
 }
-function recordWrong(pi, qi, ok, ua){
+function recordWrong(pi, qi, ok, ua, noSave){
   const m = wrongP(pi), q = qAt(qi);
   if(!ok){
     const r = m[qi] || (m[qi] = {qi, fails:0, streak:0, mastered:false});
@@ -1435,7 +1468,7 @@ function recordWrong(pi, qi, ok, ua){
       else r.next = r.last + reviewGapDays(r) * 86400000;               // 还没掌握：把下次复习往后推
     }
   }
-  pSave();
+  if(!noSave) pSave();
 }
 function freqBadge(r){
   if(r.mastered) return '<span class="freq ok">已掌握</span>';
@@ -1445,10 +1478,9 @@ function freqBadge(r){
 }
 function vWrong(){
   const pos = BANK.positions[st.pos] || {name:''};
-  const m = wrongP(st.pos);
-  const recs = Object.keys(m).map(Number).filter(qi=>qi<BANK.q.length && m[qi])
-    .map(qi=>({qi, fails:m[qi].fails, streak:m[qi].streak, mastered:!!m[qi].mastered,
-      ua:m[qi].ua, reasons:m[qi].reasons, next:m[qi].next, last:m[qi].last}));
+  const recs = wrongRecs(st.pos)
+    .map(r=>({qi:r.qi, fails:r.fails, streak:r.streak, mastered:!!r.mastered,
+      ua:r.ua, reasons:r.reasons, next:r.next, last:r.last}));
   const act = recs.filter(r=>!r.mastered).sort((a,b)=>{
     const an = a.next || 0, bn = b.next || 0;
     if(an !== bn) return an - bn;             // 先复习到期/未安排的题
@@ -1484,9 +1516,9 @@ function vWrong(){
   }).join('');
   const row = r => {
     const q = BANK.q[r.qi];
-    return `<div class="review-row" onclick="toggleReviewP(${r.qi})">
+    return `<div class="review-row" role="button" tabindex="0" onclick="toggleReviewP(${r.qi})" onkeydown="if(event.target!==this)return;if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}">
       <span class="rv-ic" style="background:rgba(233,104,116,.14);color:var(--bad)">✕</span>
-      <span class="rv-chap">${BANK.chapters[q.ch]}</span>
+      <span class="rv-chap">${esc(BANK.chapters[q.ch])}</span>
       <span class="rv-stem">${esc(q.s)}</span>
       ${freqBadge(r)}
       <span class="rv-due">${reviewDueText(r)}</span>
@@ -1496,9 +1528,9 @@ function vWrong(){
   };
   const actRows = act.map(row).join('') || '<div style="padding:26px;text-align:center;color:var(--faint)">暂无待复习错题，去刷题练习吧</div>';
   const okRows = okd.map(r=>`
-    <div class="review-row" onclick="toggleReviewP(${r.qi})">
+    <div class="review-row" role="button" tabindex="0" onclick="toggleReviewP(${r.qi})" onkeydown="if(event.target!==this)return;if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}">
       <span class="rv-ic" style="background:rgba(95,195,162,.14);color:var(--good)">✓</span>
-      <span class="rv-chap">${BANK.chapters[BANK.q[r.qi].ch]}</span>
+      <span class="rv-chap">${esc(BANK.chapters[BANK.q[r.qi].ch])}</span>
       <span class="rv-stem">${esc(BANK.q[r.qi].s)}</span>
       ${freqBadge(r)}
       <span class="rv-meta num">错${r.fails}次</span>
@@ -1508,7 +1540,7 @@ function vWrong(){
   return `
   <div class="exam-topbar">
     <button class="btn ghost" onclick="go('home')">${activeCB?'← 返回题库':'← 返回选岗'}</button>
-    <div class="et-info"><span class="exam-pos">${pos.name} · 错题本</span></div>
+    <div class="et-info"><span class="exam-pos">${esc(pos.name)} · 错题本</span></div>
   </div>
   ${stale?`<div class="dz-warn" style="margin:0 0 16px">有 <b>${stale}</b> 条记录对应的题目已不在当前题库（题库换版或重新导入）。它们不计入下面的统计，也不会被复习到。
     <button class="btn sm ghost" style="margin-left:10px" onclick="wrongClearStale(${st.pos})">清除这些记录</button></div>`:''}
@@ -1645,7 +1677,7 @@ function qCard(qi, o){
         <span class="key">${L}</span><span class="txt">${esc(txt)}</span><span class="tick">${tick(L)}</span></div>`;}).join('');
   }
   const badge = q.t===0?'single':(q.t===1?'multi':'judge');
-  const chap = o.chapName? `<span class="badge chap">${o.chapName}</span>`:'';
+  const chap = o.chapName? `<span class="badge chap">${esc(o.chapName)}</span>`:'';
   const marked = (o.exam && exam && exam.mark[qi]) ? `<span class="badge" style="color:var(--bad);border:1px solid rgba(233,104,116,.4);background:rgba(233,104,116,.1)">已标记</span>`:'';
   let foot = '';
   if(o.exam && exam){
@@ -1676,7 +1708,7 @@ function qCard(qi, o){
     <div class="q-foot">
       <button class="btn ghost" onclick="prevPractice()">上一题</button>
       ${isMul?`<button class="btn primary" onclick="practiceConfirm(${qi})">确认答案</button>`:''}
-      ${answered?`<span class="p-judge ${LK.ok?'ok':'no'}">${LK.ok?'回答正确':'回答错误'}</span>`:''}
+      ${answered?`<span class="p-judge ${LK.ok?'ok':'no'}" role="status">${LK.ok?'回答正确':'回答错误'}</span>`:''}
       <span class="q-foot-spacer"></span>
       <button class="btn primary" onclick="finishPractice()">完成练习</button>
       ${practice && practice.cur<practice.list.length-1?`<button class="btn ghost" onclick="nextPractice()">下一题</button>`:''}
@@ -2568,8 +2600,9 @@ body{font-family:"Source Han Serif SC","Noto Serif CJK SC","SimSun","STSong",ser
 .ptitle{text-align:center;font-size:19px;font-weight:700;letter-spacing:2px}
 .psub{text-align:center;font-size:12px;margin-top:3px;letter-spacing:1px}
 .phrow{display:flex;justify-content:space-between;gap:12px;border-bottom:1.5px solid #000;padding:7px 2px 6px;margin:10px 0 6px;font-size:12.5px}
+.ptitle,.psub,.phrow{break-after:avoid}
 .pnote{font-size:10.5px;color:#333;margin-bottom:10px;line-height:1.6}
-.psec{font-weight:700;font-size:13.5px;margin:12px 0 6px}
+.psec{font-weight:700;font-size:13.5px;margin:12px 0 6px;break-after:avoid}
 .q{break-inside:avoid;margin-bottom:8px}
 .qs{font-size:12.5px}
 .qs b{margin-right:3px}
@@ -2577,7 +2610,7 @@ body{font-family:"Source Han Serif SC","Noto Serif CJK SC","SimSun","STSong",ser
 .qo.c4{grid-template-columns:repeat(4,1fr)}
 .qo.c2{grid-template-columns:repeat(2,1fr)}
 .qo.c1{grid-template-columns:1fr}
-.ac-sec{font-weight:700;font-size:13px;margin:10px 0 5px}
+.ac-sec{font-weight:700;font-size:13px;margin:10px 0 5px;break-after:avoid}
 .ac-cols{display:flex;gap:16px}
 .ac-col{flex:1;min-width:0}
 .ac-q{display:flex;align-items:center;gap:3px;margin-bottom:3px;break-inside:avoid}
@@ -2585,7 +2618,7 @@ body{font-family:"Source Han Serif SC","Noto Serif CJK SC","SimSun","STSong",ser
 .bx{flex:none;width:14px;height:14px;border:1px solid #000;border-radius:2px;display:inline-flex;align-items:center;justify-content:center;font-size:9px;font-family:Tahoma,"Microsoft YaHei",sans-serif;line-height:1}
 .bxt{font-size:8px}
 .kgrid{display:flex;flex-wrap:wrap;gap:3px 4px}
-.kit{width:62px;font-size:12.5px}
+.kit{width:62px;font-size:12.5px;break-inside:avoid}
 .kit b{margin-right:3px}
 @media print{.toolbar{display:none}.sheet{max-width:none;padding:0}}`;
 }
@@ -2776,7 +2809,7 @@ function vPaperSetup(){
   };
   const posRows = BANK.positions.map((p, i)=>{
     const pool = poolFor(i);
-    return `<div class="unit-row ${sel.includes(i) ? 'on' : ''}" onclick="paperToggleSel(${i})">
+    return `<div class="unit-row ${sel.includes(i) ? 'on' : ''}" role="checkbox" tabindex="0" aria-checked="${sel.includes(i)}" onclick="paperToggleSel(${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}">
       <span class="u-box">${sel.includes(i) ? '✓' : ''}</span>
       <span class="u-name">${esc(p.name)}</span>
       <span class="u-num num">${pool.A.length + pool.B.length + pool.C.length} 题</span>
@@ -3546,8 +3579,9 @@ function cfgSave(){
   }
   if(activeCB && activeCB.id === b.id){
     cbApply(false);
+    const pc = cbCfgNorm(b);
     st.rule = null; st.paperRule = null; st.punits = null;
-    st.types = cbCfgNorm(b).positions[0].types.slice();
+    st.types = ((pc.positions[st.pos] || pc.positions[0]).types || DEFAULT_TYPES).slice();
     st.paperTypes = null;
     save();
   }
@@ -3722,10 +3756,10 @@ function vCfg(){
     const clsSel = [['A类',0],['B类',1],['C类',2]].map(v=>`<option value="${v[1]}" ${c.cls===v[1]?'selected':''}>${v[0]}</option>`).join('');
     return `<div class="cfg-ch">
       <span class="cfg-ch-name">${esc(name)}</span>
-      <select class="dz-sel" id="cfgCCls${i}" onchange="cfgSetCls(${i},this.value)">${clsSel}</select>
+      <select class="dz-sel" id="cfgCCls${i}" aria-label="章节类别" onchange="cfgSetCls(${i},this.value)">${clsSel}</select>
       ${c.cls===0
         ? '<span class="cfg-hint">A 类对所有岗位共享</span>'
-        : `<select class="dz-sel" id="cfgCPos${i}">${cfgPosOptions(c.pos)}</select>`}
+        : `<select class="dz-sel" id="cfgCPos${i}" aria-label="所属岗位">${cfgPosOptions(c.pos)}</select>`}
     </div>`;
   }).join('');
   return `
@@ -3737,7 +3771,7 @@ function vCfg(){
   <div class="card dz-card">
     <div class="dz-param">
       <span class="dz-lab">总分</span>
-      <input class="tp-num num" id="cfgTotal" type="number" min="1" value="${cfg.total}">
+      <input class="tp-num num" id="cfgTotal" type="number" min="1" aria-label="总分" value="${cfg.total}">
       <span class="cfg-hint">每题 1 分；每个岗位的题型题量与 A/B/C 题量都必须合计为总分</span>
     </div>
     <div class="dz-row" style="margin-bottom:16px">
@@ -3799,15 +3833,9 @@ document.addEventListener('keydown', e=>{
   onOptClick(opts[idx]);
 });
 
-// 主题初始化：按偏好上主题色；auto 态注册系统偏好变化监听（注册前判存在，回调内再校验偏好）
+// 主题初始化：按偏好上主题色；auto 态的系统主题监听在 themeFabInit() 内注册
 applyTheme();
 themeFabInit();
-try{
-  if(window.matchMedia){
-    const mq = window.matchMedia('(prefers-color-scheme: light)');
-    if(mq && mq.addEventListener) mq.addEventListener('change', ()=>{ if(themePref()==='auto') applyTheme(); });
-  }
-}catch(e){}
 
 cbBoot();   // 恢复上次使用的自定义题库，并把错题记录按内容键重映射到当前题库
 if(practiceRestore()) view = 'practice';   // 有未完成的练习断点就直接续上
